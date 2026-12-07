@@ -1,0 +1,308 @@
+# openport-audit 공통 규격 (v3)
+
+윈도우판(`windows/openport-audit.ps1`)과 리눅스판(`linux/openport-audit.sh`)은 이 문서를 따른다.
+같은 입력과 같은 스캐너 결과가 주어지면 두 판은 **바이트 단위로 같은** CSV와 `recheck_targets.txt`를 만들어야 한다.
+나중에 Go 단일 바이너리로 합칠 때도 이 문서가 기준이다. 규격을 바꾸면 버전을 올리고 두 판과 테스트를 함께 고친다.
+
+### 변경 이력
+
+- v3: 탐지 무응답 호스트를 상위 1000포트로 재확인한 뒤에만 `HOST_DOWN` 확정(`discovery_fallback=top_ports`, `top_ports_open=0`), `BLOCK_SUSPECTED` 후보를 일정 시간 뒤 낮은 속도로 자동 재확인(`BlockRetryMinutes`, `retry_confirmed`/`retry_failed`, `hosts/<IP>.wait`), 10절 결과 해석 시 유의사항.
+- v2: 2차 포트 목록을 범위로 묶어 파일(`-pf`)로 전달(명령줄 길이 초과 버그 수정), 호스트 탐지와 `HOST_DOWN`, 진행률 출력, 멈춤 감지(`phaseN_stalled`), `recheck_targets.txt`, 실행 실패를 호스트 단위 `SCAN_FAILED`로 격리.
+- v1: 최초 규격.
+
+## 1. 스캔 엔진
+
+- 스캐너는 [naabu](https://github.com/projectdiscovery/naabu)(MIT) v2를 외부 프로그램으로 실행한다. 저장소에 naabu 바이너리를 넣지 않는다.
+- naabu의 `-rate`는 프로세스 전체 예산이다. 호스트별 속도 제한을 지키려고 **호스트 하나당 naabu 프로세스 하나**를 띄운다. 전체 송신량의 상한은 `rate × concurrency`이다.
+- naabu는 closed와 filtered를 구분해 출력하지 않는다. 그래서 "65535개 전부 filtered"는 판정할 수 없다 (7절).
+
+## 2. 옵션
+
+| 의미 | PowerShell | bash | 기본값 | 0 허용 |
+|---|---|---|---|---|
+| 입력 파일 | `-InputFile` (위치 인자 0) | 첫 번째 위치 인자 | 필수 | |
+| 출력 폴더 | `-OutDir` | `-o, --out` | `./scan_result` | |
+| 호스트당 초당 패킷 | `-Rate` | `--rate` | 300 | |
+| 재시도 | `-Retries` | `--retries` | 3 | |
+| 프로브 타임아웃(ms) | `-ProbeTimeoutMs` | `--probe-timeout` | 1000 | |
+| 호스트 타임아웃(초) | `-HostTimeoutSec` | `--host-timeout` | 1800 | |
+| 동시 점검 호스트 수 | `-Concurrency` | `-c, --concurrency` | 5 | |
+| SYN 프록시 의심 기준 | `-SynProxyThreshold` | `--synproxy-threshold` | 100 | |
+| 1차 포트 범위 | `-Ports` | `-p, --ports` | `1-65535` | |
+| 1차 스캔 방식 | `-ScanType auto\|syn\|connect` | `--scan-type` | `auto` | |
+| 실패 호스트 재점검 | `-RetryFailed` (스위치) | `--retry-failed` | 꺼짐 | |
+| naabu 경로 | `-NaabuPath` | `--naabu` | `naabu` | |
+| 호스트 탐지 끄기 | `-NoDiscovery` (스위치) | `--no-discovery` | 꺼짐(탐지함) | |
+| 탐지 포트 | `-DiscoveryPorts` | `--discovery-ports` | 4.2절 목록 | |
+| 탐지 대기(ms) | `-DiscoveryTimeoutMs` | `--discovery-timeout` | 3000 | |
+| 진행률 출력 간격(초) | `-ProgressIntervalSec` | `--progress-interval` | 60 | 0 = 끔 |
+| 멈춤 판정 시간(초) | `-StallTimeoutSec` | `--stall-timeout` | 600 | 0 = 끔 |
+| naabu 통계 포트 시작값 | `-MetricsBasePort` | `--metrics-port` | 63636 | 0 = 끔 |
+| 차단 의심 재확인 대기(분) | `-BlockRetryMinutes` | `--block-retry-minutes` | 5 | 0 = 끔 |
+
+숫자 옵션은 정수여야 하고, "0 허용"이 아닌 옵션은 1 이상이어야 한다. `MetricsBasePort`는 0 또는 1024~65000. 아니면 종료 코드 2로 끝낸다.
+`DiscoveryPorts`는 쉼표로 구분한 1~65535 정수 목록이다.
+`BlockRetryMinutes`만 소수를 받는다(`^[0-9]+(\.[0-9]+)?$`, 0~1440). 대기 초 = `floor(분 × 60 + 0.5)`. 소수를 받는 이유는 테스트에서 대기를 몇 초로 줄이기 위해서다(예: `0.05` = 3초). 같은 뜻의 초 단위 옵션을 따로 두지 않는다.
+
+## 3. 입력 파일
+
+한 줄씩 다음 순서로 처리한다.
+
+1. 줄 끝의 CR(`\r`)을 지운다.
+2. 첫 `#`부터 줄 끝까지 지운다 (줄 전체 주석과 줄 끝 주석 모두).
+3. 앞뒤 공백·탭을 지운다. 빈 줄이면 건너뛴다.
+4. IPv4 점 표기만 받는다: 숫자 네 칸, 각 칸 0~255, 칸마다 숫자 1~3자리, **0이 아닌 수 앞의 0은 거부**(`010` 거부, `0` 허용).
+5. 형식이 틀리면 `WARN: line N: invalid IPv4 '값'`을 표준 오류로 내고 건너뛴다.
+6. 이미 나온 IP면 건너뛰고 개수만 센다. 마지막에 `duplicates skipped: N`을 알린다.
+
+유효한 IP가 하나도 없으면 종료 코드 2로 끝낸다. 호스트 이름은 받지 않으며 DNS 조회도 하지 않는다.
+`recheck_targets.txt`(5.4절)는 이 형식을 그대로 따르므로 입력 파일로 다시 쓸 수 있다.
+
+## 4. 점검 절차 (호스트마다)
+
+### 4.1 스캔 방식 결정 (실행 시작 시 한 번)
+
+- `auto`: 관리자(윈도우) 또는 root(리눅스, `id -u` = 0)면 `syn`, 아니면 `connect`로 정하고 경고를 낸다.
+  `WARN: not running as administrator/root; phase 1 falls back to CONNECT scan`
+- `syn` / `connect`: 지정한 대로 쓴다. 권한이 없는데 `syn`을 고르면 경고만 내고 그대로 실행한다.
+- 윈도우판은 `syn`일 때 Npcap 설치 폴더(`%ProgramFiles%\Npcap`)가 없으면 경고한다.
+
+### 4.2 호스트 탐지 (0차)
+
+`NoDiscovery`가 아니면 1차 전에 한다.
+
+- 탐지 포트마다 TCP 연결을 동시에 시도한다. `DiscoveryTimeoutMs` 안에 **연결 성공 또는 연결 거부(RST)** 가 하나라도 오면 응답한 것으로 본다. 그 외(시간 초과, 네트워크·호스트 도달 불가 등)는 응답 없음이다.
+- 응답이 있으면 1차 전체 포트 스캔을 그대로 한다.
+- 응답이 하나도 없으면 바로 `HOST_DOWN`으로 확정하지 않고 **상위 1000포트 재확인**을 한다 (아래).
+- 기본 탐지 포트 (20개): `21,22,23,25,53,80,110,135,139,143,443,445,993,995,1433,3306,3389,5432,8080,8443`
+- 윈도우판은 .NET `TcpClient`, 리눅스판은 bash `/dev/tcp`로 직접 시도한다. 연결 거부는 오류 메시지(`Connection refused`) 또는 소켓 오류 `ConnectionRefused`로 구분한다.
+
+#### 상위 1000포트 재확인
+
+```
+naabu -host <IP> -tp 1000 -s <1차와 같은 방식> -rate <Rate> -retries <Retries> -timeout <ProbeTimeoutMs> -silent -nc -duc [-mp <통계 포트>]
+```
+
+- 포트 목록은 naabu 내장 `-top-ports 1000`을 쓴다. naabu 문서는 이를 "nmap top 1000 port"라고 설명한다. nmap `nmap-services`의 출현 빈도 순 상위 1000개로, 공개된 기준이고 도구 안에 목록을 따로 두지 않아도 된다. naabu는 `-p`를 주지 않으면 `-tp` 목록을 스캔한다.
+- 표준 출력은 `raw/<IP>.p0t.txt`, 표준 오류는 `raw/<IP>.p0t.err`. 결과 줄 해석은 4.5절과 같다.
+- open이 하나라도 있으면 1차 전체 포트 스캔부터 그대로 진행하고, 최종 Detail 맨 앞에 `discovery_fallback=top_ports`를 넣는다.
+- open이 없으면 `HOST_DOWN`으로 확정하고 Detail은 `no_response_ports=<탐지 포트 수>; top_ports_open=0`.
+- 이 단계의 실패·타임아웃·멈춤은 단계 이름 `phase0`으로 기록한다 (`phase0_exit=1` 등, `SCAN_FAILED`).
+- 넣은 이유: 실제 운영에서 탐지 포트 20개에 무응답이라 `HOST_DOWN`이 된 서버를 직접 스캔하니 443이 열려 있었다. 포트 스캔을 탐지해 스캐너 IP를 몇 분간 막는 장비가 앞에 있으면 탐지 순간에 막혀 있을 수 있다.
+
+naabu 자체 탐지(`-wn`, `-sn`)를 쓰지 않는 이유 (naabu 소스 `pkg/runner/runner.go`, `options.go` 확인):
+- `-wn`은 대상 중 **하나도 응답하지 않으면 "no live hosts, scanning all targets"로 전체를 스캔**한다. 호스트마다 프로세스를 따로 띄우는 이 도구에서는 응답 없는 호스트도 결국 전체 스캔된다.
+- `-wn`, `-sn` 모두 root 권한과 SYN 스캔이 필요하고, `-sn`은 윈도우에서 지원하지 않는다("host discovery not (yet) supported on windows").
+- 두 판이 같은 방식으로 동작하고 권한 없이도 쓰려면 직접 시도하는 쪽이 낫다.
+
+한계:
+- ICMP는 보지 않는다. 탐지 포트 20개와 상위 1000포트가 모두 응답하지 않고 그 밖의 포트만 열린 호스트, 또는 재확인 시점까지 스캐너가 차단돼 있던 호스트는 `HOST_DOWN`으로 잘못 분류될 수 있다. 의심되면 `NoDiscovery`로 다시 점검한다.
+- 스캐너 쪽 출구에 투명 프록시나 SYN 프록시가 있으면 모든 연결이 성공해 모든 호스트가 응답한 것으로 보인다 (개발 중 실제로 겪음). 이 경우 탐지는 효과가 없지만 전체 포트를 스캔하는 쪽으로 틀리므로 누락은 없다. `run.log`에서 `HOST_DOWN`이 하나도 없다면 이 경우를 의심한다.
+
+### 4.3 1차 스캔
+
+```
+naabu -host <IP> -p <Ports> -s <s|c> -rate <Rate> -retries <Retries> -timeout <ProbeTimeoutMs> -silent -nc -duc [-mp <통계 포트>]
+```
+
+- naabu v2는 `-wn`을 주지 않으면 호스트 탐지를 하지 않는다 (ping 생략).
+- 표준 출력은 `raw/<IP>.p1.txt`, 표준 오류는 `raw/<IP>.p1.err`.
+- `-mp`는 `MetricsBasePort`가 0이 아닐 때만 붙인다 (4.7절).
+
+### 4.4 2차 재확인
+
+1차에서 open이 1개 이상일 때만 한다.
+
+```
+naabu -host <IP> -pf <포트 파일> -s c -rate <Rate> -retries <Retries> -timeout <ProbeTimeoutMs> -silent -nc -duc [-mp <통계 포트>]
+```
+
+- 포트 파일 `raw/<IP>.p2.ports`: 1차 open 포트를 오름차순으로 정렬하고 **연속 구간을 `a-b`로 묶어** 쉼표로 이은 한 줄 (예: `22,80,443,1000-1119`). 길이가 1인 구간은 숫자 하나로 쓴다. 파일 끝에 LF.
+- 포트 목록을 명령줄로 넘기지 않는다. v1은 쉼표 목록을 `-p`로 넘겨, 포트 6만여 개가 open일 때 명령줄이 약 39만 자가 되어 윈도우 명령줄 한도(32,767자)와 리눅스 인자 하나 한도(128KB)를 넘었다.
+- 표준 출력은 `raw/<IP>.p2.txt`, 표준 오류는 `raw/<IP>.p2.err`.
+- 최종 open = (2차 결과) ∩ (1차 open 목록).
+
+### 4.4.1 차단 의심 자동 재확인
+
+`BlockRetryMinutes`가 0이 아니고 2차 결과 C = ∅ (P1 ≠ ∅)이면 바로 `BLOCK_SUSPECTED`로 확정하지 않는다.
+
+1. `hosts/<IP>.wait`를 쓰고(임시 이름 후 이름 변경) 동시 실행 칸을 내놓는다. 다른 호스트 점검은 계속한다. 로그와 콘솔에 `block retry: <IP> in <초>s`를 낸다. 파일 형식 (ASCII, 줄바꿈 LF):
+   ```
+   due=<재확인 시각, 유닉스 초>
+   p1=<P1 범위 표기, 4.4절 포트 파일과 같은 형식>
+   fallback=<0|1>
+   ```
+   `fallback`은 `discovery_fallback` 여부다.
+2. 대기 중인 호스트는 진행률 출력에 남은 시간(`retry_wait remaining=<초>s`)으로 나온다. 남은 일이 대기뿐이어도 진행률 간격마다 출력한다.
+3. `due`가 지나면 빈 칸이 생기는 대로 (새 호스트보다 먼저) 같은 P1으로 2차를 한 번 더 한다. 속도는 `min(Rate, 50)`, 나머지 인자는 4.4절과 같다. 포트 파일은 `raw/<IP>.p2.ports`를 다시 쓰고, 출력은 `raw/<IP>.p2r.txt`/`.p2r.err`. 호스트 타임아웃은 재확인 시작부터 다시 센다.
+4. 판정은 재확인 결과를 C로 써서 4.8절대로 한다. Detail 끝에 다음 중 하나를 붙인다.
+   - C ≠ ∅: `retry_confirmed`
+   - C = ∅: `retry_failed` (Status `BLOCK_SUSPECTED`)
+   - 재확인 단계의 실행 실패·타임아웃·멈춤: 단계 이름 `retry`로 `retry_exit=<코드>`, `retry_timeout`, `retry_stalled=<초>s`, `retry_start_failed`. Status는 `BLOCK_SUSPECTED`다. 1차 결과는 유효하므로 `SCAN_FAILED`로 바꾸지 않는다.
+5. 호스트를 확정하면 `.wait`를 지운다.
+
+이어하기(6절): `.status`가 없고 `.wait`가 있는 호스트는 1·2차를 건너뛰고 대기 목록으로 들어간다. `due`가 이미 지났으면 바로 재확인한다. 재확인까지 끝난 호스트는 `.status`가 있으므로 다시 기다리지 않는다. `BlockRetryMinutes`가 0이면 `.wait`를 무시하고 처음부터 점검한다.
+
+이 재확인은 차단이 몇 분 안에 풀리는 장비를 겨냥한다. 같은 장비 뒤의 다른 호스트를 계속 스캔하는 동안 차단이 연장되면 재확인도 실패할 수 있다.
+
+### 4.5 결과 줄 해석
+
+naabu `-silent` 출력에서 `^<스캔 대상 IP>:<포트>$` 형태의 줄만 쓴다 (줄 앞뒤 공백·CR 제거 후). 포트는 1~65535 정수. 다른 줄은 무시한다. 같은 포트가 여러 번 나오면 한 번으로 친다.
+
+### 4.6 시간 제한
+
+- **호스트 타임아웃**: 탐지 시작부터 2차 종료까지 전체 시간이 `HostTimeoutSec`를 넘으면 naabu를 강제 종료하고 `SCAN_FAILED`, Detail `phaseN_timeout` (탐지·상위 1000포트 재확인 중이면 `phase0_timeout`). 차단 의심 재확인(4.4.1)은 시작부터 따로 센다.
+- **멈춤 감지**: 4.7절의 진행 신호(`packets`)가 `StallTimeoutSec` 동안 늘지 않으면 naabu를 강제 종료하고 `SCAN_FAILED`, Detail `phaseN_stalled=<StallTimeoutSec>s`.
+  - 진행 신호를 한 번도 얻지 못한 프로세스에는 멈춤 감지를 적용하지 않는다 (호스트 타임아웃만 적용). 대체 신호로 쓸 만한 것이 없기 때문이다: naabu는 비스트림 모드에서 결과를 스캔이 끝난 뒤 한꺼번에 출력하므로 출력 파일 크기는 진행 신호가 아니고, 프로세스 CPU 시간은 운영체제마다 얻는 방법이 달라 두 판의 동작을 맞출 수 없다.
+- 강제 종료한 단계의 부분 결과는 쓰지 않는다.
+- naabu 실행 자체가 실패하면(실행 파일 오류, 인자 한도 초과 등) 스크립트를 멈추지 않고 그 호스트만 `SCAN_FAILED`, Detail `phaseN_start_failed`로 기록한다. 리눅스판에서 셸이 실행 실패를 종료 코드(126, 127)로 돌려주는 경우는 `phaseN_exit=<코드>`가 된다.
+
+### 4.7 진행률과 통계
+
+- naabu는 터미널에 진행률을 내지 않는다. `-stats`/`-si`는 v2에서 deprecated이고, 통계는 `-mp <포트>`로 여는 로컬 HTTP 엔드포인트 `http://127.0.0.1:<포트>/metrics`(JSON)로만 나온다.
+- 동시 실행 칸(slot) `k`(0부터 `Concurrency-1`)에서 도는 naabu는 `-mp <MetricsBasePort + k>`를 쓴다.
+- 2초마다 엔드포인트를 읽어 `"packets"`와 `"total"` 값(숫자 또는 숫자 문자열)을 정규식으로 꺼낸다. 읽기 실패는 무시한다.
+- `ProgressIntervalSec`마다 콘솔(표준 출력)에 다음을 낸다. 형식은 사람용이며 두 판이 같을 필요는 없다.
+  - 전체: 끝난 호스트 수 / 전체, 지금까지 확정된 open 포트 합계
+  - 점검 중인 호스트마다: IP, 단계, 경과 시간, `packets/total`(얻은 경우), 1차가 끝난 호스트는 1차 open 개수
+  - 차단 의심 재확인을 기다리는 호스트마다: IP, 남은 시간 (4.4.1)
+- 진행 중인 1차의 "지금까지 찾은 open 개수"는 naabu가 스캔이 끝나야 결과를 내므로 알 수 없다.
+
+### 4.8 판정
+
+우선순위대로 처음 맞는 상태 하나를 고른다. `P1` = 1차 open 집합, `C` = 최종 open 집합, `U` = P1 − C.
+
+| 순위 | 조건 | Status |
+|---|---|---|
+| 1 | naabu 실행 실패·비정상 종료, 호스트 타임아웃, 멈춤 | `SCAN_FAILED` |
+| 2 | 탐지 응답 없음, 상위 1000포트 재확인도 open 없음 | `HOST_DOWN` |
+| 3 | P1 = ∅ | `NO_OPEN` |
+| 4 | P1 ≠ ∅ 이고 C = ∅ (자동 재확인을 했으면 그 결과 기준) | `BLOCK_SUSPECTED` |
+| 5 | \|P1\| ≥ SynProxyThreshold | `SYNPROXY_SUSPECTED` |
+| 6 | 그 외 | `OK` |
+
+## 5. 출력
+
+`open_ports.csv`, `host_status.csv`, `recheck_targets.txt`: UTF-8 **BOM 없음**, 줄바꿈 **LF**, 마지막 줄도 LF로 끝남, 따옴표 없음, 필드에 쉼표 없음.
+
+### 5.1 정렬
+
+IP는 네 칸을 숫자로 비교해 오름차순 (`192.0.2.2` < `192.0.2.10`). 같은 IP 안의 포트는 숫자 오름차순.
+
+### 5.2 `open_ports.csv`
+
+머리글 `IP,Port`. 호스트마다:
+
+| Status | 행 |
+|---|---|
+| `OK`, `SYNPROXY_SUSPECTED` | C의 포트마다 `IP,포트` 한 행 |
+| `NO_OPEN` | `IP,N/A` |
+| `HOST_DOWN` | `IP,HOST_DOWN` |
+| `SCAN_FAILED` | `IP,SCAN_FAILED` |
+| `BLOCK_SUSPECTED` | `IP,BLOCK_SUSPECTED` |
+
+### 5.3 `host_status.csv`
+
+머리글 `IP,Status,OpenCount,Detail`. 호스트마다 한 행.
+
+- `OpenCount` = \|C\| (`OK`, `SYNPROXY_SUSPECTED` 외에는 0).
+- `Detail`은 아래 항목 중 해당하는 것을 **이 순서로** `; `(세미콜론+공백)로 이어 붙인다. 없으면 빈 문자열 (행은 `,`로 끝남). 포트 목록은 공백 하나로 구분, 오름차순.
+
+| 순서 | 항목 | 언제 |
+|---|---|---|
+| 1 | `phaseN_timeout` / `phaseN_stalled=<초>s` / `phaseN_exit=<코드>` / `phaseN_start_failed` (N = 0, 1, 2) | `SCAN_FAILED`. 이 항목만 쓰고 끝낸다 |
+| 2 | `no_response_ports=<탐지 포트 수>; top_ports_open=0` | `HOST_DOWN`. 이 항목만 쓰고 끝낸다 |
+| 3 | `discovery_fallback=top_ports` | 탐지 무응답이었으나 상위 1000포트에서 open이 나와 진행 (4.2) |
+| 4 | `phase1_open_count=<\|P1\|> threshold=<기준>` | \|P1\| ≥ 기준 |
+| 5 | `phase1_open=<P1 목록>` | `BLOCK_SUSPECTED` |
+| 6 | `unconfirmed=<U 목록>` | C ≠ ∅ 이고 U ≠ ∅ (재확인 불일치) |
+| 7 | `retry_confirmed` / `retry_failed` / `retry_exit=<코드>` / `retry_timeout` / `retry_stalled=<초>s` / `retry_start_failed` | 차단 의심 자동 재확인을 한 경우 (4.4.1) |
+
+예:
+```
+IP,Status,OpenCount,Detail
+192.0.2.20,OK,1,unconfirmed=8080
+198.51.100.5,BLOCK_SUSPECTED,0,phase1_open=445 3389; retry_failed
+198.51.100.6,OK,1,unconfirmed=8443; retry_confirmed
+198.51.100.30,HOST_DOWN,0,no_response_ports=20; top_ports_open=0
+198.51.100.31,OK,1,discovery_fallback=top_ports
+203.0.113.11,SCAN_FAILED,0,phase1_stalled=600s
+203.0.113.50,SYNPROXY_SUSPECTED,120,phase1_open_count=120 threshold=100
+```
+
+### 5.4 `recheck_targets.txt`
+
+실행이 끝날 때마다 입력 파일의 호스트 중 다음에 해당하는 IP를 5.1절 순서로 한 줄에 하나씩 쓴다. 해당 호스트가 없으면 빈 파일.
+
+- Status `BLOCK_SUSPECTED`
+- Status `SCAN_FAILED` 이고 Detail이 `_timeout` 또는 `_stalled=`를 포함
+
+다시 점검할 때는 **다른 출력 폴더**를 지정한다 (같은 폴더면 6절 이어하기 때문에 건너뛴다). 예: 다른 스캐너 IP에서, 또는 `ScanType connect`로.
+
+### 5.5 출력 폴더 구성
+
+```
+<OutDir>/
+  open_ports.csv        최종 결과 (입력 파일에 있는 호스트만)
+  host_status.csv
+  recheck_targets.txt
+  run.log               실행 시각, 옵션, 스캔 방식, 호스트별 시작·완료 기록
+  hosts/<IP>.status     호스트별 host_status 한 행 (머리글 없음)
+  hosts/<IP>.ports      호스트별 open_ports 행들 (머리글 없음)
+  hosts/<IP>.wait       차단 의심 재확인 대기 중 (4.4.1, 확정되면 지움)
+  raw/<IP>.p1.txt …     naabu 원본 출력 (p0t 상위 1000포트, p1, p2, p2r 재확인), raw/<IP>.p2.ports 2차 포트 파일
+```
+
+`hosts/` 파일은 임시 이름으로 쓴 뒤 이름을 바꿔 완성한다. `.ports`를 먼저, `.status`를 나중에 쓴다. `.status`가 있으면 그 호스트는 끝난 것이다.
+
+## 6. 이어하기
+
+- 같은 `OutDir`로 다시 실행하면 `hosts/<IP>.status`가 있는 호스트는 건너뛴다.
+- `RetryFailed`를 켜면 Status가 `SCAN_FAILED`인 호스트는 다시 점검한다.
+- 최종 출력 세 개는 매번 입력 파일의 호스트 목록과 `hosts/` 파일로 처음부터 다시 만든다. 입력에 없는 호스트의 `hosts/` 파일은 무시한다(지우지 않음).
+- 중간에 끊긴 호스트(`.status` 없음)는 처음부터 다시 점검한다. 단 `.wait`가 있으면 차단 의심 재확인부터 한다 (4.4.1).
+
+## 7. 예약 / 향후 (Go 통합판)
+
+naabu를 외부 프로그램으로 쓰는 v3에서는 다음을 구현하지 않는다.
+
+- `ALL_FILTERED` (65535개 전부 filtered): naabu가 closed/filtered를 출력하지 않아 판정 근거가 없다. RST를 직접 보는 엔진에서 1차 응답이 하나도 없을 때 쓴다. `open_ports.csv` 행은 `IP,N/A`.
+- 진행 중인 1차의 실시간 open 개수: naabu 비스트림 모드는 스캔이 끝난 뒤 결과를 출력한다. naabu를 라이브러리로 쓰면 결과 콜백으로 얻을 수 있다.
+- 진행 신호가 없는 경우의 멈춤 감지 (4.6절).
+- ICMP를 포함한 호스트 탐지: raw 소켓 권한이 필요해 권한 없는 실행과 맞지 않는다.
+- IPv6, CIDR 입력.
+- 상위 1000포트 재확인의 포트 수 조절: naabu `-tp`가 `100`, `1000`, `full`만 받으므로 1000으로 고정한다.
+
+## 8. 종료 코드
+
+| 코드 | 의미 |
+|---|---|
+| 0 | 모든 호스트 처리 완료 (호스트 단위 `SCAN_FAILED`가 있어도 0) |
+| 2 | 옵션·입력 오류 |
+| 3 | naabu를 찾을 수 없음 |
+
+## 9. 테스트용 가짜 naabu (`test/fake_naabu.py`)
+
+테스트는 실제 스캔 없이 `test/fixtures/naabu/<IP>.<단계>.*` 파일로 naabu 동작을 흉내 낸다. `-tp 1000`이면 `p0t`(상위 1000포트), `-p 1-65535`면 `p1`, `-pf`면 `p2`로 본다. `-pf`이면서 `-rate`가 50 이하면 `p2r`(차단 의심 재확인)로 보고, `p2r` 파일이 없으면 `p2` 파일을 쓴다. 해당 파일이 하나도 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다.
+
+| 파일 | 동작 |
+|---|---|
+| `<IP>.pN.txt` | 그 내용을 표준 출력으로 내고 종료 코드 0 |
+| `<IP>.pN.exit` | 파일에 적힌 종료 코드로 종료 |
+| `<IP>.pN.hang` | 통계 `packets`를 계속 늘리며 오래 실행 (타임아웃 시험) |
+| `<IP>.pN.stall` | 통계 `packets`를 고정한 채 오래 실행 (멈춤 시험) |
+| `<IP>.p1.gen` | 파일에 적힌 범위(예: `1-1000,1002-60001`)의 모든 포트를 open으로 출력 (대량 open 시험) |
+| `<IP>.p2.echo` | `-pf` 파일로 받은 포트를 모두 open으로 출력 |
+
+`-mp`를 받으면 그 포트에 `/metrics` JSON을 연다. 2차에서는 `-pf` 파일을 읽어 범위 형식이 맞는지 검사하고, 틀리면 종료 코드 7로 끝낸다.
+
+## 10. 결과 해석 시 유의사항
+
+- **open은 실제 연결까지 확인된 포트다.** 1차에서 open이고 2차 TCP 연결이 성립한 포트만 `open_ports.csv`에 들어간다. 연결은 됐지만 서비스가 응답하지 않는 포트도 포함된다.
+- **`NO_OPEN`(`N/A`)은 "노출 없음"을 보장하지 않는다.** 대상 앞단 장비가 포트 스캔을 탐지해 스캐너 IP를 일정 시간 막으면, 막혀 있는 동안 스캔한 포트는 결과에서 빠진다. 실제 운영에서 TCP는 모두 무응답이고 ICMP는 통과하는 차단을 확인했다. naabu는 응답 없음과 닫힘을 구분하지 않으므로 이 누락을 결과만으로는 알 수 없다.
+- 상태별 의미:
+  - `BLOCK_SUSPECTED`: 1차 open이 2차와 자동 재확인에서 모두 연결되지 않았다. 스캐너 차단이거나 1차 결과가 장비의 응답이었을 수 있다. 실제 노출 여부는 판정하지 못한 상태다.
+  - `SCAN_FAILED`: naabu 실행 실패, 시간 초과, 멈춤으로 점검을 끝내지 못했다. 그 호스트에 대해서는 아무것도 말할 수 없다.
+  - `HOST_DOWN`: 탐지 포트와 상위 1000포트 모두 응답이 없었다. 꺼진 서버일 수도, 그 시간 동안 스캐너가 막혀 있었을 수도 있다. 나머지 포트는 스캔하지 않았다.
+- **근본 대책은 점검 기간 동안 스캐너 IP를 대상 앞단 보안 장비(IPS, 방화벽의 스캔 탐지 기능, DDoS 방어 장비 등)의 예외로 등록하는 것이다.** 자동 재확인과 상위 1000포트 재확인은 누락을 줄일 뿐 없애지 못한다.
+- 스캔 결과는 **방화벽 정책(허용 규칙)과 대조**하는 것을 권장한다. 정책상 열려 있는데 결과에 없는 포트는 차단·누락을, 결과에는 있는데 정책에 없는 포트는 정책 밖 노출을 뜻할 수 있다.

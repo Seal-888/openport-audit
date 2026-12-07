@@ -1,0 +1,10 @@
+IP,Status,OpenCount,Detail
+192.0.2.2,NO_OPEN,0,
+192.0.2.10,OK,3,
+192.0.2.20,OK,1,unconfirmed=8080
+198.51.100.5,BLOCK_SUSPECTED,0,phase1_open=445 3389; retry_failed
+198.51.100.6,OK,1,unconfirmed=8443; retry_confirmed
+198.51.100.7,SCAN_FAILED,0,phase1_exit=1
+203.0.113.9,SCAN_FAILED,0,phase1_timeout
+203.0.113.11,SCAN_FAILED,0,phase1_stalled=4s
+203.0.113.50,SYNPROXY_SUSPECTED,120,phase1_open_count=120 threshold=100

@@ -1,0 +1,4 @@
+IP,Status,OpenCount,Detail
+127.0.0.1,NO_OPEN,0,
+240.0.0.1,HOST_DOWN,0,no_response_ports=1; top_ports_open=0
+240.0.0.2,OK,1,discovery_fallback=top_ports
