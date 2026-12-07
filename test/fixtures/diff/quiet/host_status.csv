@@ -1,0 +1,12 @@
+IP,Status,OpenCount,Detail
+192.0.2.1,OK,1,
+192.0.2.2,BLOCK_SUSPECTED,0,phase1_open=3389; retry_failed
+192.0.2.3,OK,1,
+192.0.2.4,OK,1,
+192.0.2.5,OK,1,
+192.0.2.6,OK,2,
+192.0.2.7,BLOCK_SUSPECTED,0,phase1_open=22; retry_failed
+192.0.2.8,OK,1,
+192.0.2.10,OK,1,
+192.0.2.11,SYNPROXY_SUSPECTED,3,phase1_open_count=150 threshold=100
+198.51.100.1,NO_OPEN,0,

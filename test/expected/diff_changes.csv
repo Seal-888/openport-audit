@@ -1,0 +1,19 @@
+IP,Port,Change,Detail
+192.0.2.1,80,CLOSED,
+192.0.2.1,443,NEW_OPEN,
+192.0.2.2,,STATUS_CHANGED,previous_status=OK; current_status=BLOCK_SUSPECTED
+192.0.2.2,3389,UNVERIFIED,current_status=BLOCK_SUSPECTED
+192.0.2.3,,STATUS_CHANGED,previous_status=OK; current_status=NO_OPEN
+192.0.2.3,443,UNVERIFIED,current_status=NO_OPEN
+192.0.2.4,,STATUS_CHANGED,previous_status=OK; current_status=SCAN_FAILED
+192.0.2.4,8080,UNVERIFIED,current_status=SCAN_FAILED
+192.0.2.5,,STATUS_CHANGED,previous_status=OK; current_status=HOST_DOWN
+192.0.2.5,25,UNVERIFIED,current_status=HOST_DOWN
+192.0.2.6,8080,UNVERIFIED,current_unconfirmed
+192.0.2.7,,STATUS_CHANGED,previous_status=BLOCK_SUSPECTED; current_status=OK
+192.0.2.7,22,NEW_OPEN,previous_status=BLOCK_SUSPECTED
+192.0.2.8,,MISSING_HOST,previous_status=OK; previous_open_count=1
+192.0.2.9,,NEW_HOST,current_status=OK
+192.0.2.9,8443,NEW_OPEN,new_host
+192.0.2.11,8443,CLOSED,
+192.0.2.12,,NEW_HOST,current_status=NO_OPEN

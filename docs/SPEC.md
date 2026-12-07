@@ -1,11 +1,13 @@
-# openport-audit 공통 규격 (v3)
+# openport-audit 공통 규격 (v4)
 
 윈도우판(`windows/openport-audit.ps1`)과 리눅스판(`linux/openport-audit.sh`)은 이 문서를 따른다.
 같은 입력과 같은 스캐너 결과가 주어지면 두 판은 **바이트 단위로 같은** CSV와 `recheck_targets.txt`를 만들어야 한다.
+두 점검 결과를 비교하는 `windows/openport-diff.ps1`과 `linux/openport-diff.sh`도 같은 입력에서 바이트 단위로 같은 `changes.csv`를 만든다 (11절).
 나중에 Go 단일 바이너리로 합칠 때도 이 문서가 기준이다. 규격을 바꾸면 버전을 올리고 두 판과 테스트를 함께 고친다.
 
 ### 변경 이력
 
+- v4: 두 점검 결과 폴더를 비교해 바뀐 것만 뽑는 `openport-diff` 추가 (11절). 점검 도구 자체의 동작과 출력은 v3과 같다.
 - v3: 탐지 무응답 호스트를 상위 1000포트로 재확인한 뒤에만 `HOST_DOWN` 확정(`discovery_fallback=top_ports`, `top_ports_open=0`), `BLOCK_SUSPECTED` 후보를 일정 시간 뒤 낮은 속도로 자동 재확인(`BlockRetryMinutes`, `retry_confirmed`/`retry_failed`, `hosts/<IP>.wait`), 10절 결과 해석 시 유의사항.
 - v2: 2차 포트 목록을 범위로 묶어 파일(`-pf`)로 전달(명령줄 길이 초과 버그 수정), 호스트 탐지와 `HOST_DOWN`, 진행률 출력, 멈춤 감지(`phaseN_stalled`), `recheck_targets.txt`, 실행 실패를 호스트 단위 `SCAN_FAILED`로 격리.
 - v1: 최초 규격.
@@ -281,6 +283,8 @@ naabu를 외부 프로그램으로 쓰는 v3에서는 다음을 구현하지 않
 | 2 | 옵션·입력 오류 |
 | 3 | naabu를 찾을 수 없음 |
 
+`openport-diff`의 종료 코드는 뜻이 달라 11.6절에 따로 둔다.
+
 ## 9. 테스트용 가짜 naabu (`test/fake_naabu.py`)
 
 테스트는 실제 스캔 없이 `test/fixtures/naabu/<IP>.<단계>.*` 파일로 naabu 동작을 흉내 낸다. `-tp 1000`이면 `p0t`(상위 1000포트), `-p 1-65535`면 `p1`, `-pf`면 `p2`로 본다. `-pf`이면서 `-rate`가 50 이하면 `p2r`(차단 의심 재확인)로 보고, `p2r` 파일이 없으면 `p2` 파일을 쓴다. 해당 파일이 하나도 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다.
@@ -306,3 +310,101 @@ naabu를 외부 프로그램으로 쓰는 v3에서는 다음을 구현하지 않
   - `HOST_DOWN`: 탐지 포트와 상위 1000포트 모두 응답이 없었다. 꺼진 서버일 수도, 그 시간 동안 스캐너가 막혀 있었을 수도 있다. 나머지 포트는 스캔하지 않았다.
 - **근본 대책은 점검 기간 동안 스캐너 IP를 대상 앞단 보안 장비(IPS, 방화벽의 스캔 탐지 기능, DDoS 방어 장비 등)의 예외로 등록하는 것이다.** 자동 재확인과 상위 1000포트 재확인은 누락을 줄일 뿐 없애지 못한다.
 - 스캔 결과는 **방화벽 정책(허용 규칙)과 대조**하는 것을 권장한다. 정책상 열려 있는데 결과에 없는 포트는 차단·누락을, 결과에는 있는데 정책에 없는 포트는 정책 밖 노출을 뜻할 수 있다.
+
+## 11. 노출 변화 비교 (`openport-diff`)
+
+정기 점검에서는 전체 표보다 지난번 대비 변화가 중요하다. `openport-diff`는 두 번의 점검 결과 폴더를 비교해 바뀐 것만 `changes.csv`로 낸다.
+
+```
+windows\openport-diff.ps1 [-Previous] <이전 OutDir> [-Current] <이번 OutDir> [-OutFile <파일>]
+linux/openport-diff.sh [-o <파일>] <이전 OutDir> <이번 OutDir>
+```
+
+출력 파일 기본값은 `<이번 OutDir>/changes.csv`.
+
+### 11.1 입력
+
+각 폴더의 `host_status.csv`와 `open_ports.csv`만 읽는다 (`hosts/`, `raw/`는 보지 않음).
+
+- 머리글은 각각 `IP,Status,OpenCount,Detail`, `IP,Port`와 정확히 같아야 한다. 맨 앞 UTF-8 BOM과 줄 끝 CR은 무시한다 (표 프로그램에서 다시 저장한 파일 대비).
+- 빈 줄은 무시한다.
+- `host_status.csv` 행: 필드 4개, IP는 IPv4 점 10진 표기, Status는 5.3절의 여섯 값 중 하나, 같은 IP가 두 번 나오면 오류.
+- `open_ports.csv` 행: 필드 2개, IP는 IPv4, Port는 1~65535 정수(앞자리 0 없음) 또는 `N/A`, `HOST_DOWN`, `SCAN_FAILED`, `BLOCK_SUSPECTED`.
+- 호스트 목록은 `host_status.csv`가 기준이다. 어떤 호스트의 open 포트 집합은 `open_ports.csv`에서 그 IP의 숫자 Port 행이다. `host_status.csv`에 없는 IP의 `open_ports.csv` 행은 무시한다.
+- 호스트의 재확인 불일치 포트(U)는 그 호스트 Detail의 `unconfirmed=` 항목에서 읽는다 (5.3절 6번).
+
+### 11.2 판정
+
+이전 점검을 A, 이번 점검을 B라 하고, 호스트마다 Status를 Sa·Sb, open 포트 집합을 Pa·Pb, B의 재확인 불일치 포트를 Ub라 한다.
+"전체 확인" 상태는 `OK`와 `SYNPROXY_SUSPECTED`다. 이 두 상태만 1차 전체 포트 스캔과 2차 연결 확인을 정상적으로 마쳤다.
+
+| Change | 조건 | Port | Detail |
+|---|---|---|---|
+| `NEW_HOST` | B에만 있는 호스트 | 빈칸 | `current_status=<Sb>` |
+| `MISSING_HOST` | A에만 있는 호스트. 이번 점검 대상이 아니었다는 뜻이지 닫힘이 아니다 | 빈칸 | `previous_status=<Sa>; previous_open_count=<\|Pa\|>` |
+| `STATUS_CHANGED` | 양쪽에 있고 Sa ≠ Sb | 빈칸 | `previous_status=<Sa>; current_status=<Sb>` |
+| `NEW_OPEN` | Pb에 있고 Pa에 없는 포트. A의 상태와 무관 | 포트 | 아래 참조 |
+| `CLOSED` | Pa에 있고 Pb에 없는 포트, Sb가 전체 확인 상태이고 포트가 Ub에도 없음 | 포트 | 빈칸 |
+| `UNVERIFIED` | Pa에 있고 Pb에 없는 포트 중 `CLOSED`가 아닌 것 | 포트 | 아래 참조 |
+
+- `NEW_OPEN`의 Detail: 호스트가 B에만 있으면 `new_host`. A의 Sa가 전체 확인 상태가 아니면 `previous_status=<Sa>` (지난번에도 열려 있었지만 보지 못했을 수 있음). 그 밖에는 빈칸.
+- `UNVERIFIED`의 Detail: Sb가 전체 확인 상태가 아니면 `current_status=<Sb>`. Sb가 전체 확인 상태이지만 포트가 Ub에 있으면(1차 open, 2차 연결 실패) `current_unconfirmed`.
+- MISSING_HOST의 포트는 개별 행으로 내지 않는다. 호스트 하나에 `MISSING_HOST` 한 행뿐이다.
+- 양쪽 상태가 같고 포트도 같으면 아무 행도 내지 않는다. 변화가 없으면 `changes.csv`는 머리글만 있다.
+
+**NO_OPEN을 UNVERIFIED로 보는 근거.** 이번 Status가 `NO_OPEN`이면 지난번 open 포트는 `CLOSED`가 아니라 `UNVERIFIED`로 판정한다.
+
+- `NO_OPEN`은 1차 SYN 스캔에서 open이 하나도 없었다는 뜻이다. 대상 앞단 장비가 스캐너 IP를 막아 TCP가 모두 무응답이 되면 결과도 똑같이 `NO_OPEN`이 된다. naabu는 무응답과 닫힘을 구분하지 않으므로 두 경우를 결과로 가려낼 수 없다 (10절).
+- 지난번 열려 있던 포트가 한 번에 모두 사라진 경우는 실제로 다 닫힌 경우보다 차단된 경우가 더 흔하다. 실제 운영에서도 스캔 탐지 차단으로 열린 포트가 결과에서 사라지는 것을 확인했다.
+- 두 오판의 비용이 다르다. 닫히지 않은 포트를 `CLOSED`로 내면 노출이 보고서에서 사라지고, 닫힌 포트를 `UNVERIFIED`로 내면 재점검 한 번이 늘어날 뿐이다.
+
+같은 이유로 `BLOCK_SUSPECTED`, `SCAN_FAILED`, `HOST_DOWN`도 `UNVERIFIED`다. `UNVERIFIED`는 다른 스캐너 IP에서 다시 점검하거나 방화벽 정책과 대조해 확정한다.
+
+### 11.3 출력
+
+`changes.csv`: 머리글 `IP,Port,Change,Detail`. 형식은 5절과 같다 (UTF-8 BOM 없음, LF, 마지막 줄도 LF, 따옴표 없음).
+정렬은 IP를 5.1절 순서로, 같은 IP 안에서는 Port가 빈 행(호스트 단위 행, 호스트마다 많아야 하나)이 먼저, 그다음 포트 오름차순. 포트 하나에는 행이 많아야 하나다.
+
+예:
+```
+IP,Port,Change,Detail
+192.0.2.1,80,CLOSED,
+192.0.2.1,443,NEW_OPEN,
+192.0.2.2,,STATUS_CHANGED,previous_status=OK; current_status=BLOCK_SUSPECTED
+192.0.2.2,3389,UNVERIFIED,current_status=BLOCK_SUSPECTED
+192.0.2.9,,NEW_HOST,current_status=OK
+192.0.2.9,8443,NEW_OPEN,new_host
+```
+
+### 11.4 콘솔 출력
+
+마지막에 Change별 개수를 이 순서로 한 줄에 출력하고, 출력 파일 경로를 출력한다.
+
+```
+changes: NEW_OPEN=1 CLOSED=1 UNVERIFIED=1 STATUS_CHANGED=1 NEW_HOST=1 MISSING_HOST=0
+written: <출력 파일>
+```
+
+### 11.5 입력 검증
+
+- 폴더가 없거나 두 CSV 중 하나라도 없으면, 머리글이 다르면, 행 형식이 11.1절과 다르면 표준 오류에 `<파일>:<줄 번호>: <사유>`를 쓰고 종료 코드 2.
+- 두 폴더가 같은 폴더(실제 경로 기준)면 표준 오류에 경고를 쓰고 계속한다. 결과는 머리글만 있는 파일이다.
+- 출력 파일을 쓸 수 없으면 종료 코드 2.
+
+### 11.6 종료 코드 (`openport-diff`)
+
+스케줄러·CI에서 알림 조건으로 쓰도록 정했다.
+
+| 코드 | 의미 |
+|---|---|
+| 0 | 비교 완료, `NEW_OPEN` 없음 (변화가 없거나 다른 변화만 있음) |
+| 1 | 비교 완료, `NEW_OPEN`이 하나 이상 |
+| 2 | 옵션·입력 오류 |
+
+### 11.7 테스트
+
+`test/fixtures/diff/`의 결과 폴더 쌍을 비교해 `test/expected/diff_*.csv`와 종료 코드를 확인한다.
+
+- `prev` → `cur`: 11.2절의 모든 Change와 Detail 경우. `BLOCK_SUSPECTED`로 바뀌어 사라진 포트가 `CLOSED`가 아니라 `UNVERIFIED`인 경우 포함. 종료 코드 1.
+- `prev` → `quiet`: `NEW_OPEN` 없이 다른 변화만. 종료 코드 0.
+- 같은 내용, 같은 폴더, BOM·CRLF로 다시 저장한 파일, 파일 누락·머리글 불일치·행 오류.

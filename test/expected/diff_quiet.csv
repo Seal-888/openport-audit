@@ -1,0 +1,4 @@
+IP,Port,Change,Detail
+192.0.2.1,80,CLOSED,
+192.0.2.2,,STATUS_CHANGED,previous_status=OK; current_status=BLOCK_SUSPECTED
+192.0.2.2,3389,UNVERIFIED,current_status=BLOCK_SUSPECTED

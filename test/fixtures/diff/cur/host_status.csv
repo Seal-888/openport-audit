@@ -1,0 +1,13 @@
+IP,Status,OpenCount,Detail
+192.0.2.1,OK,2,
+192.0.2.2,BLOCK_SUSPECTED,0,phase1_open=3389; retry_failed
+192.0.2.3,NO_OPEN,0,
+192.0.2.4,SCAN_FAILED,0,phase1_stalled=600s
+192.0.2.5,HOST_DOWN,0,no_response_ports=20; top_ports_open=0
+192.0.2.6,OK,1,unconfirmed=8080
+192.0.2.7,OK,1,
+192.0.2.9,OK,1,
+192.0.2.10,OK,1,
+192.0.2.11,SYNPROXY_SUSPECTED,2,phase1_open_count=150 threshold=100
+192.0.2.12,NO_OPEN,0,
+198.51.100.1,NO_OPEN,0,

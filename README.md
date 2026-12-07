@@ -5,7 +5,8 @@
 
 - 윈도우판: `windows/openport-audit.ps1` (Windows PowerShell 5.1 이상)
 - 리눅스판: `linux/openport-audit.sh` (bash 4.3 이상, coreutils `timeout`)
-- 두 판은 [docs/SPEC.md](docs/SPEC.md) 규격(v3)을 따르며, 같은 스캔 결과에서 바이트 단위로 같은 출력을 만듭니다.
+- 두 점검 결과를 비교하는 도구: `windows/openport-diff.ps1`, `linux/openport-diff.sh` (아래 "노출 변화 감시")
+- 두 판은 [docs/SPEC.md](docs/SPEC.md) 규격(v4)을 따르며, 같은 스캔 결과에서 바이트 단위로 같은 출력을 만듭니다.
 
 > **허가된 대상만 스캔하십시오.** 포트 스캔은 소유자나 관리 권한자의 사전 허가를 받은 시스템에만 실행해야 합니다. 허가 없는 스캔은 국가에 따라 법 위반이 될 수 있고(예: 정보통신망법, 미국 CFAA), 클라우드·호스팅 사업자의 이용 약관을 어길 수 있습니다. 클라우드에서 스캔을 보낼 때는 사업자의 침투 테스트·스캔 정책도 확인하십시오. 이 도구 사용으로 생기는 책임은 사용자에게 있습니다.
 
@@ -162,6 +163,49 @@ progress: 120/450 hosts done, confirmed open ports so far: 342, scanning: 5, wai
 sudo ./linux/openport-audit.sh -o ./recheck1 --scan-type connect ./result/recheck_targets.txt
 ```
 
+## 노출 변화 감시
+
+정기 점검에서는 전체 표보다 지난번과 달라진 점이 중요합니다. `openport-diff`는 두 점검의 결과 폴더(`host_status.csv`, `open_ports.csv`)를 비교해 바뀐 것만 `changes.csv`로 냅니다. 기본 출력 위치는 이번 결과 폴더 안입니다.
+
+```powershell
+.\windows\openport-diff.ps1 .\result\2026-11 .\result\2026-12
+```
+
+```bash
+./linux/openport-diff.sh ./result/2026-11 ./result/2026-12          # -o 파일 로 출력 위치 지정
+```
+
+```
+IP,Port,Change,Detail
+192.0.2.1,80,CLOSED,
+192.0.2.1,443,NEW_OPEN,
+192.0.2.2,,STATUS_CHANGED,previous_status=OK; current_status=BLOCK_SUSPECTED
+192.0.2.2,3389,UNVERIFIED,current_status=BLOCK_SUSPECTED
+```
+
+| Change | 뜻 |
+|---|---|
+| `NEW_OPEN` | 이번에 열렸는데 지난번에는 없던 포트. 지난번 상태가 `OK`가 아니었으면 Detail에 그 상태를 적습니다 (지난번에 못 본 것일 수 있음) |
+| `CLOSED` | 지난번 열려 있던 포트가 이번에 없고, 이번 점검이 정상적으로 끝남(`OK`, `SYNPROXY_SUSPECTED`) |
+| `UNVERIFIED` | 지난번 열려 있던 포트가 이번에 없지만, 이번 상태가 `BLOCK_SUSPECTED`, `SCAN_FAILED`, `HOST_DOWN`, `NO_OPEN`이거나 그 포트가 재확인 불일치라 닫혔는지 알 수 없음 |
+| `STATUS_CHANGED` | 호스트 상태가 바뀜. Detail에 이전·이번 상태 |
+| `NEW_HOST` | 이번 점검에만 있는 호스트. 그 호스트의 열린 포트는 `NEW_OPEN`으로도 나옵니다 |
+| `MISSING_HOST` | 지난번 점검에만 있는 호스트. 이번 점검 대상이 아니었다는 뜻이지 닫혔다는 뜻이 아닙니다 |
+
+**포트가 결과에서 사라졌다고 닫힌 것은 아닙니다.** 스캔이 막히면 열린 포트가 결과에서 그냥 빠집니다. 그래서 이번 점검이 정상적으로 끝난 호스트에서만 `CLOSED`로 판정하고, 나머지는 `UNVERIFIED`로 둡니다. `NO_OPEN`도 `UNVERIFIED`입니다. 차단으로 TCP가 모두 무응답이면 결과가 똑같이 `NO_OPEN`이 되고, 열린 포트를 닫혔다고 잘못 적는 쪽의 피해가 훨씬 크기 때문입니다 (근거는 [SPEC 11.2](docs/SPEC.md#112-판정)). `UNVERIFIED`는 다른 스캐너 IP에서 다시 점검하거나 방화벽 정책과 대조해 확정하십시오.
+
+종료 코드는 `NEW_OPEN`이 있으면 1, 없으면 0, 입력 오류면 2입니다. 작업 스케줄러나 cron에서 알림 조건으로 쓸 수 있습니다. 개인적으로는 2(비교 실패)도 함께 알리기를 권합니다. 비교가 조용히 실패하면 새 노출을 놓칩니다.
+
+```bash
+# cron 등에서 점검 후 실행. <알림 명령>은 쓰는 메신저·메일 도구로 바꾸십시오.
+./linux/openport-diff.sh "$prev" "$cur" || <알림 명령> "$cur/changes.csv"
+```
+
+```powershell
+.\windows\openport-diff.ps1 $prev $cur
+if ($LASTEXITCODE -ne 0) { <알림 명령> }   # 1 = NEW_OPEN, 2 = 비교 실패
+```
+
 ## 알려진 한계
 
 - naabu는 closed와 filtered를 구분해 출력하지 않습니다. 그래서 "전체 포트 filtered" 여부는 판정하지 않고 `NO_OPEN`으로 기록합니다.
@@ -173,7 +217,7 @@ sudo ./linux/openport-audit.sh -o ./recheck1 --scan-type connect ./result/rechec
 
 ## 테스트
 
-실제 스캔 없이, 가짜 naabu(`test/fake_naabu.py`)가 `test/fixtures/naabu/`의 샘플 결과를 돌려주게 해서 두 판이 `test/expected/`와 같은 출력을 내는지 확인합니다. Python 3가 필요합니다. 타임아웃·멈춤·대량 open(6만 개)·호스트 탐지와 상위 1000포트 재확인·차단 의심 자동 재확인(대기 6초로 줄임)·이어하기를 포함합니다.
+실제 스캔 없이, 가짜 naabu(`test/fake_naabu.py`)가 `test/fixtures/naabu/`의 샘플 결과를 돌려주게 해서 두 판이 `test/expected/`와 같은 출력을 내는지 확인합니다. Python 3가 필요합니다. 타임아웃·멈춤·대량 open(6만 개)·호스트 탐지와 상위 1000포트 재확인·차단 의심 자동 재확인(대기 6초로 줄임)·이어하기를 포함합니다. `openport-diff`는 `test/fixtures/diff/`의 결과 폴더 쌍으로 판정별 `changes.csv`와 종료 코드를 확인합니다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File test\run-tests.ps1

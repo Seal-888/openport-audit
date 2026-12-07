@@ -99,6 +99,55 @@ try {
     Check 'rate 0 rejected with exit 2' ((Run-Tool (Join-Path $Fix 'hosts.txt') $out @('-Rate', '0')).Code -eq 2)
     Check 'bad discovery port rejected' ((Run-Tool (Join-Path $Fix 'hosts.txt') $out @('-DiscoveryPorts', '80,x')).Code -eq 2)
     Check 'block retry over 1440 rejected' ((Run-Tool (Join-Path $Fix 'hosts.txt') $out @('-BlockRetryMinutes', '1441')).Code -eq 2)
+
+    # 8. openport-diff: compares two result folders (fixtures\diff)
+    $DiffTool = Join-Path $Root 'windows\openport-diff.ps1'
+    $DFix = Join-Path $Fix 'diff'
+    function Run-Diff([string[]]$a) {
+        $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$DiffTool`"") + ($a | ForEach-Object { "`"$_`"" })
+        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $all -NoNewWindow -Wait -PassThru `
+            -RedirectStandardError "$Base\diff.err" -RedirectStandardOutput "$Base\diff.out"
+        return @{ Code = $p.ExitCode; Err = [IO.File]::ReadAllText("$Base\diff.err"); Out = [IO.File]::ReadAllText("$Base\diff.out") }
+    }
+    function Copy-Csv([string]$from, [string]$to) {
+        New-Item -ItemType Directory -Path $to -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $from 'host_status.csv'), (Join-Path $from 'open_ports.csv') -Destination $to
+    }
+    $header = "IP,Port,Change,Detail`n"
+    $r = Run-Diff @((Join-Path $DFix 'prev'), (Join-Path $DFix 'cur'), '-OutFile', "$Base\d_changes.csv")
+    Check 'diff: NEW_OPEN gives exit 1' ($r.Code -eq 1)
+    Check 'diff: changes.csv matches expected' (Same-Bytes "$Base\d_changes.csv" (Join-Path $Expected 'diff_changes.csv'))
+    $lines = [IO.File]::ReadAllLines("$Base\d_changes.csv")
+    Check 'diff: port gone under BLOCK_SUSPECTED is UNVERIFIED, not CLOSED' (($lines -ccontains '192.0.2.2,3389,UNVERIFIED,current_status=BLOCK_SUSPECTED') -and -not ($lines -clike '192.0.2.2,3389,CLOSED*'))
+    Check 'diff: summary counts' ($r.Out.Contains('changes: NEW_OPEN=3 CLOSED=2 UNVERIFIED=5 STATUS_CHANGED=5 NEW_HOST=2 MISSING_HOST=1'))
+    $r = Run-Diff @((Join-Path $DFix 'prev'), (Join-Path $DFix 'quiet'), '-OutFile', "$Base\d_quiet.csv")
+    Check 'diff: no NEW_OPEN gives exit 0' ($r.Code -eq 0)
+    Check 'diff: quiet changes.csv matches expected' (Same-Bytes "$Base\d_quiet.csv" (Join-Path $Expected 'diff_quiet.csv'))
+    Copy-Csv (Join-Path $DFix 'prev') "$Base\dsame"
+    $r = Run-Diff @((Join-Path $DFix 'prev'), "$Base\dsame", '-OutFile', "$Base\d_same.csv")
+    Check 'diff: identical results give header only' ($r.Code -eq 0 -and [IO.File]::ReadAllText("$Base\d_same.csv") -ceq $header)
+    $r = Run-Diff @((Join-Path $DFix 'prev'), (Join-Path $DFix 'prev'), '-OutFile', "$Base\d_self.csv")
+    Check 'diff: same folder warned' ($r.Code -eq 0 -and $r.Err.Contains('same folder') -and [IO.File]::ReadAllText("$Base\d_self.csv") -ceq $header)
+    # BOM + CRLF copy of cur, and the default output path <current>\changes.csv
+    New-Item -ItemType Directory -Path "$Base\dbom" | Out-Null
+    foreach ($n in @('host_status.csv', 'open_ports.csv')) {
+        $t = [IO.File]::ReadAllText((Join-Path (Join-Path $DFix 'cur') $n)).Replace("`r`n", "`n").Replace("`n", "`r`n")
+        [IO.File]::WriteAllText("$Base\dbom\$n", $t, (New-Object System.Text.UTF8Encoding $true))
+    }
+    $r = Run-Diff @((Join-Path $DFix 'prev'), "$Base\dbom")
+    Check 'diff: BOM/CRLF input and default output path' ($r.Code -eq 1 -and (Same-Bytes "$Base\dbom\changes.csv" (Join-Path $Expected 'diff_changes.csv')))
+    New-Item -ItemType Directory -Path "$Base\dmiss" | Out-Null
+    Copy-Item -LiteralPath (Join-Path (Join-Path $DFix 'prev') 'host_status.csv') -Destination "$Base\dmiss"
+    Check 'diff: missing file gives exit 2' ((Run-Diff @((Join-Path $DFix 'prev'), "$Base\dmiss", '-OutFile', "$Base\d_err.csv")).Code -eq 2)
+    Copy-Csv (Join-Path $DFix 'prev') "$Base\dhdr"
+    $t = [IO.File]::ReadAllLines("$Base\dhdr\host_status.csv"); $t[0] = 'IP,Status,Count,Detail'
+    [IO.File]::WriteAllText("$Base\dhdr\host_status.csv", (($t -join "`n") + "`n"))
+    Check 'diff: header mismatch gives exit 2' ((Run-Diff @((Join-Path $DFix 'prev'), "$Base\dhdr", '-OutFile', "$Base\d_err.csv")).Code -eq 2)
+    Copy-Csv (Join-Path $DFix 'prev') "$Base\drow"
+    $t = [IO.File]::ReadAllText("$Base\drow\host_status.csv").Replace("`r`n", "`n") + "192.0.2.99,UP,0,`n"
+    [IO.File]::WriteAllText("$Base\drow\host_status.csv", $t)
+    $r = Run-Diff @((Join-Path $DFix 'prev'), "$Base\drow", '-OutFile', "$Base\d_err.csv")
+    Check 'diff: bad row gives exit 2 with line number' ($r.Code -eq 2 -and $r.Err.Contains("host_status.csv:13: unknown status 'UP'"))
 }
 finally {
     Remove-Item Env:\FAKE_NAABU_FAIL_ALL -ErrorAction SilentlyContinue

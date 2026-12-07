@@ -92,5 +92,32 @@ run_tool "$fix/hosts.txt" "$out" --rate 0; [ $? = 2 ]; check "rate 0 rejected wi
 run_tool "$fix/hosts.txt" "$out" --discovery-ports 80,x; [ $? = 2 ]; check "bad discovery port rejected" $?
 run_tool "$fix/hosts.txt" "$out" --block-retry-minutes 1441; [ $? = 2 ]; check "block retry over 1440 rejected" $?
 
+# 8. openport-diff: compares two result folders (fixtures/diff)
+diff_tool=$root/linux/openport-diff.sh
+dfix=$fix/diff
+run_diff() { bash "$diff_tool" "$@" >"$base/diff.out" 2>"$base/diff.err"; }
+run_diff -o "$base/d_changes.csv" "$dfix/prev" "$dfix/cur"; [ $? = 1 ]; check "diff: NEW_OPEN gives exit 1" $?
+cmp -s "$base/d_changes.csv" "$expected/diff_changes.csv"; check "diff: changes.csv matches expected" $?
+grep -qx '192\.0\.2\.2,3389,UNVERIFIED,current_status=BLOCK_SUSPECTED' "$base/d_changes.csv" &&
+  ! grep -q '^192\.0\.2\.2,3389,CLOSED' "$base/d_changes.csv"; check "diff: port gone under BLOCK_SUSPECTED is UNVERIFIED, not CLOSED" $?
+grep -q 'changes: NEW_OPEN=3 CLOSED=2 UNVERIFIED=5 STATUS_CHANGED=5 NEW_HOST=2 MISSING_HOST=1' "$base/diff.out"; check "diff: summary counts" $?
+run_diff -o "$base/d_quiet.csv" "$dfix/prev" "$dfix/quiet"; check "diff: no NEW_OPEN gives exit 0" $?
+cmp -s "$base/d_quiet.csv" "$expected/diff_quiet.csv"; check "diff: quiet changes.csv matches expected" $?
+mkdir -p "$base/dsame" && cp "$dfix/prev/"*.csv "$base/dsame/"
+run_diff -o "$base/d_same.csv" "$dfix/prev" "$base/dsame" && [ "$(cat "$base/d_same.csv")" = 'IP,Port,Change,Detail' ]; check "diff: identical results give header only" $?
+run_diff -o "$base/d_self.csv" "$dfix/prev" "$dfix/prev" && grep -q 'same folder' "$base/diff.err" &&
+  [ "$(cat "$base/d_self.csv")" = 'IP,Port,Change,Detail' ]; check "diff: same folder warned" $?
+# BOM + CRLF copy of cur, and the default output path <current>/changes.csv
+mkdir -p "$base/dbom"
+for f in host_status.csv open_ports.csv; do { printf '\357\273\277'; tr -d '\r' <"$dfix/cur/$f" | sed 's/$/\r/'; } >"$base/dbom/$f"; done
+run_diff "$dfix/prev" "$base/dbom"; [ $? = 1 ] && cmp -s "$base/dbom/changes.csv" "$expected/diff_changes.csv"; check "diff: BOM/CRLF input and default output path" $?
+mkdir -p "$base/dmiss" && cp "$dfix/prev/host_status.csv" "$base/dmiss/"
+run_diff -o "$base/d_err.csv" "$dfix/prev" "$base/dmiss"; [ $? = 2 ]; check "diff: missing file gives exit 2" $?
+mkdir -p "$base/dhdr" && cp "$dfix/prev/"*.csv "$base/dhdr/" && sed -i '1s/.*/IP,Status,Count,Detail/' "$base/dhdr/host_status.csv"
+run_diff -o "$base/d_err.csv" "$dfix/prev" "$base/dhdr"; [ $? = 2 ]; check "diff: header mismatch gives exit 2" $?
+mkdir -p "$base/drow" && tr -d '\r' <"$dfix/prev/open_ports.csv" >"$base/drow/open_ports.csv" &&
+  { tr -d '\r' <"$dfix/prev/host_status.csv"; echo '192.0.2.99,UP,0,'; } >"$base/drow/host_status.csv"
+run_diff -o "$base/d_err.csv" "$dfix/prev" "$base/drow"; [ $? = 2 ] && grep -q "host_status.csv:13: unknown status 'UP'" "$base/diff.err"; check "diff: bad row gives exit 2 with line number" $?
+
 if [ "$fail" -gt 0 ]; then echo "$fail test(s) failed"; exit 1; fi
 echo "all tests passed"
