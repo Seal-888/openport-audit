@@ -1,12 +1,14 @@
-# openport-audit 공통 규격 (v4)
+# openport-audit 공통 규격 (v5)
 
 윈도우판(`windows/openport-audit.ps1`)과 리눅스판(`linux/openport-audit.sh`)은 이 문서를 따른다.
 같은 입력과 같은 스캐너 결과가 주어지면 두 판은 **바이트 단위로 같은** CSV와 `recheck_targets.txt`를 만들어야 한다.
 두 점검 결과를 비교하는 `windows/openport-diff.ps1`과 `linux/openport-diff.sh`도 같은 입력에서 바이트 단위로 같은 `changes.csv`를 만든다 (11절).
+정기 감시 도구 `windows/openport-monitor.ps1`과 `linux/openport-monitor.sh`는 12절을 따른다.
 나중에 Go 단일 바이너리로 합칠 때도 이 문서가 기준이다. 규격을 바꾸면 버전을 올리고 두 판과 테스트를 함께 고친다.
 
 ### 변경 이력
 
+- v5: 정기 감시 `openport-monitor` 추가 (12절, 운영 설명은 [MONITOR.md](MONITOR.md)). 테스트용 가짜 naabu가 `-p` 범위를 지키고 `FAKE_NAABU_FIXTURES`로 결과 폴더를 바꿀 수 있게 함 (9절). 점검·비교 도구의 동작과 출력은 v4와 같다.
 - v4: 두 점검 결과 폴더를 비교해 바뀐 것만 뽑는 `openport-diff` 추가 (11절). 점검 도구 자체의 동작과 출력은 v3과 같다.
 - v3: 탐지 무응답 호스트를 상위 1000포트로 재확인한 뒤에만 `HOST_DOWN` 확정(`discovery_fallback=top_ports`, `top_ports_open=0`), `BLOCK_SUSPECTED` 후보를 일정 시간 뒤 낮은 속도로 자동 재확인(`BlockRetryMinutes`, `retry_confirmed`/`retry_failed`, `hosts/<IP>.wait`), 10절 결과 해석 시 유의사항.
 - v2: 2차 포트 목록을 범위로 묶어 파일(`-pf`)로 전달(명령줄 길이 초과 버그 수정), 호스트 탐지와 `HOST_DOWN`, 진행률 출력, 멈춤 감지(`phaseN_stalled`), `recheck_targets.txt`, 실행 실패를 호스트 단위 `SCAN_FAILED`로 격리.
@@ -283,11 +285,11 @@ naabu를 외부 프로그램으로 쓰는 v3에서는 다음을 구현하지 않
 | 2 | 옵션·입력 오류 |
 | 3 | naabu를 찾을 수 없음 |
 
-`openport-diff`의 종료 코드는 뜻이 달라 11.6절에 따로 둔다.
+`openport-diff`와 `openport-monitor`의 종료 코드는 뜻이 달라 11.6절, 12.11절에 따로 둔다.
 
 ## 9. 테스트용 가짜 naabu (`test/fake_naabu.py`)
 
-테스트는 실제 스캔 없이 `test/fixtures/naabu/<IP>.<단계>.*` 파일로 naabu 동작을 흉내 낸다. `-tp 1000`이면 `p0t`(상위 1000포트), `-p 1-65535`면 `p1`, `-pf`면 `p2`로 본다. `-pf`이면서 `-rate`가 50 이하면 `p2r`(차단 의심 재확인)로 보고, `p2r` 파일이 없으면 `p2` 파일을 쓴다. 해당 파일이 하나도 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다.
+테스트는 실제 스캔 없이 `test/fixtures/naabu/<IP>.<단계>.*` 파일로 naabu 동작을 흉내 낸다. `-tp 1000`이면 `p0t`(상위 1000포트), `-p <범위>`면 `p1`, `-pf`면 `p2`로 본다. `-p`가 `1-65535`가 아니면 `p1` 결과 중 범위 밖 포트는 출력하지 않는다. 환경 변수 `FAKE_NAABU_FIXTURES`가 있으면 그 폴더에서 결과 파일을 찾는다. `-pf`이면서 `-rate`가 50 이하면 `p2r`(차단 의심 재확인)로 보고, `p2r` 파일이 없으면 `p2` 파일을 쓴다. 해당 파일이 하나도 없으면 아무것도 출력하지 않고 종료 코드 0으로 끝난다.
 
 | 파일 | 동작 |
 |---|---|
@@ -408,3 +410,174 @@ written: <출력 파일>
 - `prev` → `cur`: 11.2절의 모든 Change와 Detail 경우. `BLOCK_SUSPECTED`로 바뀌어 사라진 포트가 `CLOSED`가 아니라 `UNVERIFIED`인 경우 포함. 종료 코드 1.
 - `prev` → `quiet`: `NEW_OPEN` 없이 다른 변화만. 종료 코드 0.
 - 같은 내용, 같은 폴더, BOM·CRLF로 다시 저장한 파일, 파일 누락·머리글 불일치·행 오류.
+
+## 12. 정기 감시 (`openport-monitor`)
+
+`openport-monitor`는 openport-audit을 정기적으로 실행하고, 알려진 상태와 비교해 달라진 것만 보고·알린다. 운영 관점의 설명은 [MONITOR.md](MONITOR.md)에 있다. 두 판은 같은 입력에서 바이트 단위로 같은 상태 파일과 리포트를 만든다.
+
+```
+windows\openport-monitor.ps1 -Root <폴더> -Mode wellknown|full [-Today yyyy-MM-dd]
+linux/openport-monitor.sh -r <폴더> -m wellknown|full [--today YYYY-MM-DD]
+```
+
+`Today`는 날짜를 고정하는 옵션이다 (테스트, 재처리). 없으면 실행 시각의 날짜.
+
+### 12.1 폴더
+
+```
+<Root>/
+  monitor.conf        설정 (12.2). 비밀번호는 넣지 않는다
+  targets.txt         점검 대상 (3절 형식, openport-audit에 그대로 넘김)
+  allowlist.csv       승인된 노출 (12.4). 없으면 승인 없음
+  monitor.lock        실행 중 잠금 (12.5)
+  monitor.log         실행 기록
+  state/known_ports.csv, state/known_hosts.csv, state/last_summary.txt
+  runs/<yyyyMMdd>_<mode>[_N]/    openport-audit 출력 폴더. audit_console.txt에 콘솔 출력
+  reports/<yyyyMMdd>_<mode>.md, .csv      실행마다
+  reports/<yyyyMMdd>_weekly.md, .csv      full 실행마다 (주간 요약)
+  outbox/<runid>_<n>.msg    보낼 메일 (12.9)
+```
+
+같은 날 같은 모드를 다시 실행하면 실행 폴더는 `_2`, `_3`…을 붙여 새로 만들고, 리포트는 덮어쓴다.
+
+### 12.2 설정 `monitor.conf`
+
+한 줄에 `키 = 값`. `#`로 시작하는 줄과 빈 줄은 무시한다. 맨 앞 BOM과 줄 끝 CR은 무시한다. 모르는 키, 형식이 틀린 값은 종료 코드 2. 경로 값은 상대 경로면 `Root` 기준이다.
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `targets` | `targets.txt` | 점검 대상 파일 |
+| `naabu`, `rate`, `concurrency`, `scan_type`, `block_retry_minutes`, `host_timeout`, `metrics_port`, `progress_interval` | 2절 기본값 | openport-audit에 넘기는 값 (`NaabuPath`, `Rate`, `Concurrency`, `ScanType`, `BlockRetryMinutes`, `HostTimeoutSec`, `MetricsBasePort`, `ProgressIntervalSec`) |
+| `discovery` | `on` | `off`면 `NoDiscovery` |
+| `wellknown_ports` | `1-1023` | wellknown 모드의 기본 범위 (범위 목록) |
+| `stale_days` | 7 | STALE 기준일 (1 이상) |
+| `runs_keep_days` / `reports_keep_days` | 90 / 365 | 보존 기간 (12.10) |
+| `scanner_exception` | `unknown` | 스캐너 IP 예외 등록 여부 `yes`, `no`, `unknown`. 리포트 첫머리에 표시 |
+| `mail` | `none` | `none`, `file`, `smtp`, `sendmail`(리눅스판만) |
+| `mail_from`, `mail_to` | | 발신자, 수신자(쉼표 구분). `smtp`, `sendmail`에 필수 |
+| `smtp_host`, `smtp_port`, `smtp_tls` | , 587, `starttls` | `smtp_tls`: `starttls`, `implicit`(465, 리눅스판만), `none` |
+| `smtp_user`, `smtp_password_env` | , `OPENPORT_SMTP_PASSWORD` | 계정과 **비밀번호를 담은 환경 변수 이름**. `smtp_user`가 있는데 그 변수가 비어 있으면 종료 코드 2 |
+| `sendmail_path` | `sendmail` | 리눅스판 `sendmail` 경로 |
+| `mail_file_dir` | `mail_sent` | `mail = file`일 때 메일을 옮겨 둘 폴더 (시험·dry-run) |
+
+### 12.3 스캔 범위
+
+- `full`: `1-65535`.
+- `wellknown`: `wellknown_ports` ∪ `known_ports.csv`의 모든 포트(OPEN, UNVERIFIED 모두). 정렬 후 연속 구간을 `a-b`로 묶은 범위 목록을 모든 호스트에 같은 `Ports`로 쓴다 (예: `1-1023,3389,8080,8443`).
+
+이번 실행의 스캔 범위를 S라 한다. **S 밖의 포트는 상태를 바꾸지 않는다** (`LastChecked`도 그대로).
+
+### 12.4 `allowlist.csv`
+
+머리글 `IP,Port,Owner,Reason,Expires`. 필드 5개, 쉼표·따옴표 없음. IP는 3절 형식, Port는 1~65535, `Expires`는 빈칸(무기한) 또는 `YYYY-MM-DD`(그날까지 유효). 같은 IP·포트가 두 번 나오면 오류. 오늘 > `Expires`이면 승인이 아니다. 보안 담당이 직접 편집한다.
+
+### 12.5 실행 순서
+
+1. 설정 검사, `allowlist.csv`와 상태 파일 검사 (틀리면 종료 코드 2, 스캔하지 않음).
+2. 잠금: `monitor.lock`을 배타적으로 만들고 PID를 쓴다. 이미 있으면 그 PID의 프로세스가 살아 있을 때 `skipped`를 기록하고 종료 코드 4. 죽은 PID면 오래된 잠금으로 보고 지운 뒤 다시 잡는다. 끝날 때 지운다.
+3. 실행 폴더를 만들고 openport-audit을 실행한다.
+4. 실행 검증. 다음 중 하나면 **MONITOR_FAILED**: openport-audit 종료 코드가 0이 아님, 결과 CSV 없음, 호스트 0개, 모든 호스트가 `SCAN_FAILED`. 이때 상태 파일과 리포트를 쓰지 않고 실패 메일을 큐에 넣은 뒤 전송·정리하고 종료 코드 3.
+5. 상태 비교 (12.6), 상태 파일 갱신: 임시 파일(`.tmp`)에 쓰고 이름을 바꾼다.
+6. 리포트 (12.7), 주간 요약(full만, 12.8).
+7. 메일 큐와 전송 (12.9), 보존 정리 (12.10).
+
+### 12.6 상태와 전이
+
+`state/known_ports.csv`: 머리글 `IP,Port,FirstSeen,LastSeen,LastChecked,State,UnverifiedSince,Approved`. 날짜는 `YYYY-MM-DD`. `State`는 `OPEN` 또는 `UNVERIFIED`, `UnverifiedSince`는 `UNVERIFIED`일 때만 값이 있다. `Approved`는 `Y`/`N`(마지막으로 판정한 날의 승인 여부).
+`state/known_hosts.csv`: 머리글 `IP,Status,LastChecked`. 이번 결과의 호스트마다 한 행.
+두 파일 모두 5.1절 순서로 정렬하고 5절 형식(BOM 없음, LF)으로 쓴다.
+
+이번 결과(호스트 상태 Sb, 2차 확인 open 집합 Pb, Detail의 `unconfirmed=` 집합 Ub)로 호스트마다, 알려진 포트 ∪ Pb 중 S 안의 포트 p를 판정한다. "정상"은 Sb가 `OK` 또는 `SYNPROXY_SUSPECTED`. A는 오늘 기준 승인 여부.
+
+| 이번 결과 | 이전 없음 | 이전 OPEN | 이전 UNVERIFIED |
+|---|---|---|---|
+| p ∈ Pb | 추가(OPEN, FirstSeen=LastSeen=오늘), `NEW_OPEN` | LastSeen 갱신. 이전 Approved=Y이고 A=N이면 `NEW_OPEN`(Approved N, Detail `approval_expired` 또는 `approval_removed`) | → OPEN, `REVERIFIED` |
+| 정상이고 p ∉ Pb, p ∉ Ub | 해당 없음 | 삭제, `CLOSED` | 삭제, `CLOSED` |
+| 그 밖 (Sb가 `BLOCK_SUSPECTED`·`SCAN_FAILED`·`HOST_DOWN`·`NO_OPEN`, 또는 p ∈ Ub) | 해당 없음 | → UNVERIFIED(UnverifiedSince=오늘), `UNVERIFIED` | 유지. full 실행이고 오늘 − UnverifiedSince ≥ `stale_days`이면 `STALE` |
+
+- S 안의 포트를 판정하면 `LastChecked`=오늘, `Approved`=A로 쓴다.
+- `NO_OPEN`을 UNVERIFIED로 두는 근거는 11.2절과 같다. p ∈ Ub(1차 open, 2차 연결 실패)도 11.2절처럼 닫힘으로 보지 않는다.
+- 호스트 이벤트: 이전 `known_hosts.csv`에 없던 호스트는 `NEW_HOST`, 상태가 바뀌면 `HOST_STATUS_CHANGED`. 이전 상태에 있었지만 이번 결과에 없는 호스트(대상에서 빠짐)는 `MISSING_HOST`이고, 그 호스트의 포트는 상태에서 지운다.
+
+이벤트 Detail:
+
+| 이벤트 | Detail |
+|---|---|
+| `NEW_OPEN` | 빈칸, `approval_expired`(목록에 있으나 기한 지남), `approval_removed`(목록에서 빠짐) |
+| `REVERIFIED` | `unverified_since=<날짜>` |
+| `CLOSED` | `previous_state=OPEN` 또는 `previous_state=UNVERIFIED` |
+| `UNVERIFIED` | `host_status=<Sb>` 또는 `unconfirmed` |
+| `STALE` | `unverified_since=<날짜>; days=<일수>` |
+| `NEW_HOST` | `status=<Sb>` |
+| `HOST_STATUS_CHANGED` | `previous_status=<이전>; current_status=<Sb>` |
+| `MISSING_HOST` | `previous_status=<이전>; removed_ports=<지운 포트 수>` |
+
+### 12.7 실행 리포트
+
+`reports/<yyyyMMdd>_<mode>.csv`: 머리글 `Date,IP,Port,Event,Approved,Detail`. 호스트 이벤트는 Port와 Approved가 빈칸. 정렬은 11.3절과 같다 (IP, 호스트 행 먼저, 포트). 변화가 없으면 머리글만.
+
+`reports/<yyyyMMdd>_<mode>.md` (LF, 줄 끝 공백 없음, 빈 줄은 아래 그대로):
+
+```
+# openport 점검 결과 <날짜> (<mode>)
+
+> 이 결과는 스캐너 IP에서 본 모습입니다. 스캔 탐지·차단으로 열린 포트가 결과에서 빠질 수 있어, 결과에 없는 포트가 닫힌 것은 아닙니다.
+> 스캐너 IP 예외 등록: <예|아니오|모름>. 예외가 없는 구간은 방화벽 정책과 대조해야 합니다.
+
+- 점검 범위: <S>
+- 호스트: 확인 <정상 호스트 수>대, 확인 불가 <나머지>대
+- 미승인 새 노출: <U>건, 그 밖의 변화: <전체 이벤트 − U>건
+
+## 미승인 새 노출
+
+| IP | Port | Detail |
+|---|---|---|
+| <IP> | <Port> | <Detail> |
+
+## 그 밖의 변화
+
+| IP | Port | Event | Approved | Detail |
+|---|---|---|---|---|
+| ... |
+```
+
+U = Approved가 N인 `NEW_OPEN` 수. 표의 행은 CSV 순서이고, 칸은 `| ` + 값들을 ` | `로 이은 것 + ` |`. 행이 없으면 표 대신 `없음` 한 줄.
+
+### 12.8 주간 요약 (full 실행마다)
+
+기간은 `state/last_summary.txt`의 날짜 다음 날부터 오늘까지(파일이 없거나 틀리면 오늘 − 6일부터). `reports/`의 `*_wellknown.csv`, `*_full.csv`를 파일 이름 순으로 읽어 기간 안의 행을 모아 `reports/<yyyyMMdd>_weekly.csv`(같은 머리글)로 쓴다. `.md`는 12.7과 같은 첫머리 뒤에 `- 기간: <시작> ~ <오늘>`, `- 변화: NEW_OPEN n건 (미승인 n건), REVERIFIED n건, CLOSED n건, UNVERIFIED n건, STALE n건, NEW_HOST n건, MISSING_HOST n건, HOST_STATUS_CHANGED n건`, `## 변화 목록`과 `| Date | IP | Port | Event | Approved | Detail |` 표. 그다음 `last_summary.txt`에 오늘 날짜를 쓴다.
+
+### 12.9 메일
+
+실행마다 메일을 `outbox/<runid>_<n>.msg`로 만든 뒤(`mail = none`이면 만들지 않음) outbox 전체를 이름 순으로 보낸다. 보내면 지우고(`file`은 `mail_file_dir`로 옮김), 실패하면 `monitor.log`에 남기고 멈춘다. 남은 파일은 다음 실행에서 먼저 보낸다.
+
+`.msg` 형식 (UTF-8, LF): `Subject: <제목>`, 첨부가 있으면 `Attach: <Root 기준 경로>`, 빈 줄, 본문.
+
+| 언제 | 제목 | 본문 | 첨부 |
+|---|---|---|---|
+| U > 0 | `[openport] 새 노출 <U>건` | 실행 리포트 md | 실행 리포트 csv |
+| U = 0 | `[openport] 이상 없음` | `이상 없음: <날짜> <mode>, 확인 n대, 확인 불가 n대, 그 밖의 변화 n건 (주간 요약에 포함)` | |
+| full 실행 | `[openport] 주간 요약 <행 수>건` | 주간 요약 md | 주간 요약 csv |
+| MONITOR_FAILED | `[openport] 점검 실패` | 날짜·모드·사유, 상태 미갱신 안내 | |
+
+전송: 윈도우판은 .NET `System.Net.Mail.SmtpClient`(STARTTLS만 지원). 리눅스판은 `curl`(SMTP, 비밀번호는 표준 입력의 curl 설정으로 넘김) 또는 `sendmail -t -oi`. 제목은 RFC 2047(UTF-8 base64)로, 본문·첨부는 base64로 보낸다. 비밀번호는 `smtp_password_env`가 가리키는 환경 변수에서만 읽고, 파일·로그·명령줄에 쓰지 않는다.
+
+### 12.10 보존
+
+실행이 끝날 때(실패 포함, 잠금으로 건너뛴 경우 제외) `runs/`의 `yyyyMMdd_`로 시작하는 폴더 중 날짜가 오늘 − `runs_keep_days`보다 앞선 것, `reports/`의 같은 이름 형식 파일 중 오늘 − `reports_keep_days`보다 앞선 것을 지운다.
+
+### 12.11 종료 코드 (`openport-monitor`)
+
+| 코드 | 의미 |
+|---|---|
+| 0 | 정상 실행, 미승인 `NEW_OPEN` 없음 |
+| 1 | 정상 실행, 미승인 `NEW_OPEN` 있음 |
+| 2 | 설정·입력 오류 (상태 미갱신) |
+| 3 | 스캔 실패, MONITOR_FAILED (상태 미갱신) |
+| 4 | 다른 실행이 잠금을 쥐고 있어 건너뜀 |
+
+메일 전송 실패는 종료 코드를 바꾸지 않는다.
+
+### 12.12 테스트
+
+`test/fixtures/monitor/day1~3`의 naabu 결과(가짜 naabu의 `FAKE_NAABU_FIXTURES`로 지정)로 네 번 실행한다: 2027-01-04 full(첫 실행), 01-05 wellknown(차단·NO_OPEN·재확인 불일치·범위 밖 포트), 01-07 full(재확인·닫힘·승인 만료·대상 제외), 01-12 full(STALE·승인 추가·보존 정리). 매번 상태 파일을, 끝에 모든 리포트를 `test/expected/monitor/`와 바이트 단위로 비교한다. 이어서 스캔 실패(상태 미갱신), 오래된 잠금과 살아 있는 잠금, 입력·설정 오류, 메일(파일 전송, 127.0.0.1의 닫힌 포트로 SMTP 실패 후 다음 실행에서 재전송)을 확인한다. 가짜 naabu는 `-p`가 `1-65535`가 아니면 범위 밖 포트를 출력하지 않는다.

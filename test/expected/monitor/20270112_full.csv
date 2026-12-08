@@ -1,0 +1,2 @@
+Date,IP,Port,Event,Approved,Detail
+2027-01-12,192.0.2.3,25,STALE,N,unverified_since=2027-01-05; days=7

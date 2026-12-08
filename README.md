@@ -6,7 +6,8 @@
 - 윈도우판: `windows/openport-audit.ps1` (Windows PowerShell 5.1 이상)
 - 리눅스판: `linux/openport-audit.sh` (bash 4.3 이상, coreutils `timeout`)
 - 두 점검 결과를 비교하는 도구: `windows/openport-diff.ps1`, `linux/openport-diff.sh` (아래 "노출 변화 감시")
-- 두 판은 [docs/SPEC.md](docs/SPEC.md) 규격(v4)을 따르며, 같은 스캔 결과에서 바이트 단위로 같은 출력을 만듭니다.
+- 정기 감시: `windows/openport-monitor.ps1`, `linux/openport-monitor.sh` (아래 "정기 감시")
+- 두 판은 [docs/SPEC.md](docs/SPEC.md) 규격(v5)을 따르며, 같은 스캔 결과에서 바이트 단위로 같은 출력을 만듭니다.
 
 > **허가된 대상만 스캔하십시오.** 포트 스캔은 소유자나 관리 권한자의 사전 허가를 받은 시스템에만 실행해야 합니다. 허가 없는 스캔은 국가에 따라 법 위반이 될 수 있고(예: 정보통신망법, 미국 CFAA), 클라우드·호스팅 사업자의 이용 약관을 어길 수 있습니다. 클라우드에서 스캔을 보낼 때는 사업자의 침투 테스트·스캔 정책도 확인하십시오. 이 도구 사용으로 생기는 책임은 사용자에게 있습니다.
 
@@ -206,6 +207,37 @@ IP,Port,Change,Detail
 if ($LASTEXITCODE -ne 0) { <알림 명령> }   # 1 = NEW_OPEN, 2 = 비교 실패
 ```
 
+## 정기 감시 (openport-monitor)
+
+`openport-monitor`는 점검을 정기적으로 돌리고, 알려진 상태(`state/known_ports.csv`)와 비교해 달라진 것만 리포트와 메일로 알립니다. 운영 설계와 등록 예시는 [docs/MONITOR.md](docs/MONITOR.md), 정확한 규칙은 [SPEC 12절](docs/SPEC.md#12-정기-감시-openport-monitor)에 있습니다.
+
+- **wellknown 모드(매일)**: 1-1023과 이미 알려진 포트만 봅니다. 몇십 분 안에 끝나 새 노출을 다음 날 아침 안에 잡습니다.
+- **full 모드(주 1회)**: 1-65535 전체를 보고, 지난 요약 이후의 변화를 모아 주간 요약을 보냅니다.
+- 스캔하지 않은 포트는 상태를 바꾸지 않습니다. 호스트가 `BLOCK_SUSPECTED`, `SCAN_FAILED`, `HOST_DOWN`, `NO_OPEN`이면 사라진 포트를 닫힘이 아니라 `UNVERIFIED`로 두고, 7일(`stale_days`) 넘게 이어지면 `STALE`로 알립니다.
+- `allowlist.csv`(`IP,Port,Owner,Reason,Expires`)에 있는 포트는 승인된 노출입니다. 기한이 지나면 다시 미승인 새 노출로 알립니다.
+- 미승인 새 노출이 있으면 `[openport] 새 노출 N건`, 없으면 매일 `[openport] 이상 없음` 한 줄을 보냅니다. 스캔이 끝까지 돌지 못하면 상태를 건드리지 않고 `[openport] 점검 실패`를 보냅니다.
+
+```powershell
+.\windows\openport-monitor.ps1 -Root D:\openport-monitor -Mode wellknown
+```
+
+```bash
+sudo ./linux/openport-monitor.sh -r /var/lib/openport-monitor -m full
+```
+
+`<Root>` 폴더에 `monitor.conf`와 `targets.txt`를 두고 시작합니다. 처음에는 `mail = file`로 두면 메일을 보내지 않고 `mail_sent/`에 남기므로 내용을 확인할 수 있습니다. SMTP 비밀번호는 설정 파일에 쓰지 않고 환경 변수(기본 `OPENPORT_SMTP_PASSWORD`)로만 받습니다.
+
+종료 코드: 0 정상, 1 미승인 새 노출, 2 설정·입력 오류, 3 스캔 실패(상태 미갱신), 4 다른 실행이 진행 중이라 건너뜀.
+
+cron 등록 예 (작업 스케줄러 예시는 [MONITOR.md 10절](docs/MONITOR.md#10-등록-예시)):
+
+```
+0 2 * * 1-6 root . /etc/openport-monitor/env && /opt/openport-audit/linux/openport-monitor.sh -r /var/lib/openport-monitor -m wellknown >/dev/null 2>&1
+0 1 * * 0   root . /etc/openport-monitor/env && /opt/openport-audit/linux/openport-monitor.sh -r /var/lib/openport-monitor -m full >/dev/null 2>&1
+```
+
+첫 실행에서는 열린 포트가 모두 새 노출로 나옵니다. allowlist를 먼저 채우거나, 첫 full 결과를 검토해 승인할 포트를 allowlist에 옮기십시오.
+
 ## 알려진 한계
 
 - naabu는 closed와 filtered를 구분해 출력하지 않습니다. 그래서 "전체 포트 filtered" 여부는 판정하지 않고 `NO_OPEN`으로 기록합니다.
@@ -217,7 +249,7 @@ if ($LASTEXITCODE -ne 0) { <알림 명령> }   # 1 = NEW_OPEN, 2 = 비교 실패
 
 ## 테스트
 
-실제 스캔 없이, 가짜 naabu(`test/fake_naabu.py`)가 `test/fixtures/naabu/`의 샘플 결과를 돌려주게 해서 두 판이 `test/expected/`와 같은 출력을 내는지 확인합니다. Python 3가 필요합니다. 타임아웃·멈춤·대량 open(6만 개)·호스트 탐지와 상위 1000포트 재확인·차단 의심 자동 재확인(대기 6초로 줄임)·이어하기를 포함합니다. `openport-diff`는 `test/fixtures/diff/`의 결과 폴더 쌍으로 판정별 `changes.csv`와 종료 코드를 확인합니다.
+실제 스캔 없이, 가짜 naabu(`test/fake_naabu.py`)가 `test/fixtures/naabu/`의 샘플 결과를 돌려주게 해서 두 판이 `test/expected/`와 같은 출력을 내는지 확인합니다. Python 3가 필요합니다. 타임아웃·멈춤·대량 open(6만 개)·호스트 탐지와 상위 1000포트 재확인·차단 의심 자동 재확인(대기 6초로 줄임)·이어하기를 포함합니다. `openport-diff`는 `test/fixtures/diff/`의 결과 폴더 쌍으로 판정별 `changes.csv`와 종료 코드를 확인합니다. `openport-monitor`는 `test/fixtures/monitor/`로 네 번의 정기 실행(상태 전이 전부, wellknown 범위, allowlist 만료, STALE, 보존 정리)과 스캔 실패·잠금·설정 오류·메일 재전송을 확인합니다. 메일은 파일로만 내보내고 실제로 보내지 않습니다.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File test\run-tests.ps1

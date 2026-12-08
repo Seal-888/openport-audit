@@ -1,4 +1,4 @@
-# Runs windows/openport-audit.ps1 against the fake naabu (test/fake_naabu.py) and compares
+﻿# Runs windows/openport-audit.ps1 against the fake naabu (test/fake_naabu.py) and compares
 # the outputs byte-for-byte with test/expected (the same files test/run-tests.sh uses).
 # Needs Python 3 as "python" on PATH.
 # Usage: powershell -ExecutionPolicy Bypass -File test\run-tests.ps1
@@ -148,9 +148,101 @@ try {
     [IO.File]::WriteAllText("$Base\drow\host_status.csv", $t)
     $r = Run-Diff @((Join-Path $DFix 'prev'), "$Base\drow", '-OutFile', "$Base\d_err.csv")
     Check 'diff: bad row gives exit 2 with line number' ($r.Code -eq 2 -and $r.Err.Contains("host_status.csv:13: unknown status 'UP'"))
+
+    # 9. openport-monitor: four scheduled runs over fixtures\monitor (docs/SPEC.md section 12)
+    $Mon = Join-Path $Root 'windows\openport-monitor.ps1'
+    $MFix = Join-Path $Fix 'monitor'
+    $MExp = Join-Path $Expected 'monitor'
+    $MRoot = Join-Path $Base 'mon'
+    function Write-Conf([string]$r, [string[]]$extra) {
+        New-Item -ItemType Directory -Force -Path $r | Out-Null
+        $lines = @('# test configuration', "naabu = $Fake", 'scan_type = connect', 'discovery = off', 'block_retry_minutes = 0',
+            'metrics_port = 0', 'progress_interval = 0', 'host_timeout = 60', 'scanner_exception = no') + $extra
+        [IO.File]::WriteAllText((Join-Path $r 'monitor.conf'), (($lines -join "`n") + "`n"))
+    }
+    function Run-Mon([string]$r, [string]$day, [string]$targets, [string]$allow, [string]$mode, [string]$date) {
+        if ($targets) { Copy-Item -LiteralPath (Join-Path $MFix $targets) -Destination (Join-Path $r 'targets.txt') -Force }
+        if ($allow) { Copy-Item -LiteralPath (Join-Path $MFix $allow) -Destination (Join-Path $r 'allowlist.csv') -Force }
+        $env:FAKE_NAABU_FIXTURES = Join-Path $MFix $day
+        $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Mon`"", '-Root', "`"$r`"", '-Mode', $mode, '-Today', $date)
+        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $a -NoNewWindow -Wait -PassThru `
+            -RedirectStandardError "$Base\mon.err" -RedirectStandardOutput "$Base\mon.out"
+        Remove-Item Env:\FAKE_NAABU_FIXTURES -ErrorAction SilentlyContinue
+        return @{ Code = $p.ExitCode; Err = [IO.File]::ReadAllText("$Base\mon.err") }
+    }
+    function Same-State([string]$d) {
+        (Same-Bytes "$MRoot\state\known_ports.csv" (Join-Path $MExp "${d}_known_ports.csv")) -and
+        (Same-Bytes "$MRoot\state\known_hosts.csv" (Join-Path $MExp "${d}_known_hosts.csv"))
+    }
+    function File-Lines([string]$p) { if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllLines($p) } else { @() } }
+    Write-Conf $MRoot @('mail = file')
+    Check 'monitor day1 full: unapproved NEW_OPEN gives exit 1' ((Run-Mon $MRoot 'day1' 'targets_day1.txt' 'allowlist_day1.csv' 'full' '2027-01-04').Code -eq 1)
+    Check 'monitor day1: state matches expected' (Same-State '20270104')
+    Check 'monitor day2 wellknown: exit 1' ((Run-Mon $MRoot 'day2' 'targets_day2.txt' 'allowlist_day1.csv' 'wellknown' '2027-01-05').Code -eq 1)
+    Check 'monitor day2: state matches expected' (Same-State '20270105')
+    Check 'monitor wellknown: range is 1-1023 plus known ports' (@(File-Lines "$MRoot\monitor.log" | Where-Object { $_.EndsWith('start 20270105_wellknown mode=wellknown ports=1-1023,3389,8080,8443') }).Count -eq 1)
+    $day2 = File-Lines "$MRoot\reports\20270105_wellknown.csv"
+    Check 'monitor wellknown: port outside the range is not judged' (@($day2 | Where-Object { $_.Contains(',9000,') }).Count -eq 0)
+    Check 'monitor: port gone under BLOCK_SUSPECTED is UNVERIFIED' ($day2 -ccontains '2027-01-05,192.0.2.2,443,UNVERIFIED,N,host_status=BLOCK_SUSPECTED')
+    Check 'monitor day3 full: exit 1' ((Run-Mon $MRoot 'day3' 'targets_day1.txt' 'allowlist_day1.csv' 'full' '2027-01-07').Code -eq 1)
+    Check 'monitor day3: state matches expected' (Same-State '20270107')
+    $day3 = File-Lines "$MRoot\reports\20270107_full.csv"
+    Check 'monitor full: port outside the earlier range found' ($day3 -ccontains '2027-01-07,192.0.2.1,9000,NEW_OPEN,N,')
+    Check 'monitor: expired allowlist entry alerts again' ($day3 -ccontains '2027-01-07,192.0.2.5,8080,NEW_OPEN,N,approval_expired')
+    New-Item -ItemType Directory -Force -Path "$MRoot\runs\20260901_full", "$MRoot\runs\20261201_full" | Out-Null
+    [IO.File]::WriteAllText("$MRoot\reports\20251201_full.md", '')
+    Check 'monitor day4 full: no unapproved NEW_OPEN gives exit 0' ((Run-Mon $MRoot 'day3' 'targets_day1.txt' 'allowlist_day4.csv' 'full' '2027-01-12').Code -eq 0)
+    Check 'monitor day4: state matches expected (STALE, approval added)' (Same-State '20270112')
+    $ok = $true
+    foreach ($f in @(Get-ChildItem -LiteralPath $MExp -File | Where-Object { $_.Name -notlike '*_known_*' })) {
+        if (-not (Same-Bytes $f.FullName "$MRoot\reports\$($f.Name)")) { $ok = $false }
+    }
+    Check 'monitor: all reports match expected' $ok
+    Check 'monitor: retention removes old runs and reports' ((-not (Test-Path "$MRoot\runs\20260901_full")) -and (Test-Path "$MRoot\runs\20261201_full") -and -not (Test-Path "$MRoot\reports\20251201_full.md"))
+    $names = @(Get-ChildItem -LiteralPath "$MRoot\mail_sent" -Filter '*.msg' | ForEach-Object { $_.Name })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $subjects = @($names | ForEach-Object { [IO.File]::ReadAllLines("$MRoot\mail_sent\$_", (New-Object System.Text.UTF8Encoding $false))[0] }) -join '|'
+    $want = @('새 노출 5건', '주간 요약 13건', '새 노출 1건', '새 노출 2건', '주간 요약 17건', '이상 없음', '주간 요약 1건' | ForEach-Object { "Subject: [openport] $_" }) -join '|'
+    Check 'monitor: mail subjects (file sink)' ($subjects -ceq $want)
+    # scan failure: every naabu call fails; a stale lock (dead pid) must not block the run
+    [IO.File]::WriteAllText("$MRoot\monitor.lock", "999999`n")
+    $env:FAKE_NAABU_FAIL_ALL = '1'
+    Check 'monitor: scan failure gives exit 3' ((Run-Mon $MRoot 'day3' '' '' 'wellknown' '2027-01-13').Code -eq 3)
+    Remove-Item Env:\FAKE_NAABU_FAIL_ALL
+    Check 'monitor: state untouched after scan failure' (Same-State '20270112')
+    $fm = "$MRoot\mail_sent\20270113_wellknown_1.msg"
+    Check 'monitor: failure mail queued' ((Test-Path $fm) -and [IO.File]::ReadAllLines($fm, (New-Object System.Text.UTF8Encoding $false))[0] -ceq 'Subject: [openport] 점검 실패')
+    Check 'monitor: stale lock replaced and released' ((@(File-Lines "$MRoot\monitor.log" | Where-Object { $_.Contains('removing stale lock') }).Count -ge 1) -and -not (Test-Path "$MRoot\monitor.lock"))
+    # lock held by a live process
+    [IO.File]::WriteAllText("$MRoot\monitor.lock", "$PID`n")
+    Check 'monitor: live lock gives exit 4 and no scan' (((Run-Mon $MRoot 'day3' '' '' 'wellknown' '2027-01-14').Code -eq 4) -and -not (Test-Path "$MRoot\runs\20270114_wellknown"))
+    Remove-Item -LiteralPath "$MRoot\monitor.lock" -Force
+    # input and config errors
+    [IO.File]::WriteAllText("$MRoot\allowlist.csv", "IP,Port,Owner,Reason,Expires`n192.0.2.1,22,infra-team,bastion ssh,2027-02-30`n")
+    $r = Run-Mon $MRoot 'day3' '' '' 'wellknown' '2027-01-15'
+    Check 'monitor: bad allowlist date gives exit 2 before scanning' ($r.Code -eq 2 -and $r.Err -match 'allow.*:2: Expires' -and -not (Test-Path "$MRoot\runs\20270115_wellknown"))
+    Check 'monitor: state untouched after input error' (Same-State '20270112')
+    $confBak = [IO.File]::ReadAllText("$MRoot\monitor.conf")
+    [IO.File]::AppendAllText("$MRoot\monitor.conf", "mail_too = x`n")
+    $r = Run-Mon $MRoot 'day3' '' '' 'full' '2027-01-15'
+    Check 'monitor: unknown config key gives exit 2' ($r.Code -eq 2 -and $r.Err.Contains("unknown key 'mail_too'"))
+    [IO.File]::WriteAllText("$MRoot\monitor.conf", $confBak)
+    # mail delivery failure is retried on the next run (SMTP to a closed port on 127.0.0.1)
+    $MRoot2 = Join-Path $Base 'mon2'
+    Write-Conf $MRoot2 @('mail = smtp', 'smtp_host = 127.0.0.1', 'smtp_port = 64300', 'smtp_tls = none', 'mail_from = monitor@example.com', 'mail_to = security@example.com')
+    $code = (Run-Mon $MRoot2 'day1' 'targets_day1.txt' 'allowlist_day1.csv' 'full' '2027-01-04').Code
+    Check 'monitor: failed mail stays in outbox' ($code -eq 1 -and @(Get-ChildItem "$MRoot2\outbox").Count -eq 2 -and @(File-Lines "$MRoot2\monitor.log" | Where-Object { $_.Contains('mail send failed') }).Count -ge 1)
+    Write-Conf $MRoot2 @('mail = file')
+    [void](Run-Mon $MRoot2 'day2' 'targets_day2.txt' 'allowlist_day1.csv' 'wellknown' '2027-01-05')
+    Check 'monitor: outbox resent on the next run' (@(Get-ChildItem "$MRoot2\outbox").Count -eq 0 -and @(Get-ChildItem "$MRoot2\mail_sent").Count -eq 3)
+    Write-Conf $MRoot2 @('mail = smtp', 'smtp_host = 127.0.0.1', 'mail_from = monitor@example.com', 'mail_to = security@example.com', 'smtp_user = monitor', 'smtp_password_env = OPENPORT_TEST_EMPTY_PW')
+    Remove-Item Env:\OPENPORT_TEST_EMPTY_PW -ErrorAction SilentlyContinue
+    $r = Run-Mon $MRoot2 'day1' '' '' 'full' '2027-01-06'
+    Check 'monitor: SMTP user without password variable gives exit 2' ($r.Code -eq 2 -and $r.Err.Contains('OPENPORT_TEST_EMPTY_PW'))
 }
 finally {
     Remove-Item Env:\FAKE_NAABU_FAIL_ALL -ErrorAction SilentlyContinue
+    Remove-Item Env:\FAKE_NAABU_FIXTURES -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force -LiteralPath $Base -ErrorAction SilentlyContinue
 }
 

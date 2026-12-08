@@ -2,5 +2,5 @@
 *.sh   text eol=lf
 *.ps1  text eol=crlf
 *.cmd  text eol=crlf
-test/expected/*  -text
+test/expected/**  -text
 test/fixtures/**     -text

@@ -1,8 +1,10 @@
 """Test double for naabu (see docs/SPEC.md section 9).
 
 Replays test/fixtures/naabu/<ip>.<phase>.* instead of scanning.
-"-tp 1000" is p0t (top ports), "-p 1-65535" is p1, "-pf <file>" is p2,
+"-tp 1000" is p0t (top ports), "-p <ranges>" is p1, "-pf <file>" is p2,
 and "-pf" with "-rate" <= 50 is p2r (block retry; falls back to p2 fixtures).
+With "-p" other than 1-65535, fixture lines for ports outside the range are dropped,
+as real naabu would never report them. FAKE_NAABU_FIXTURES overrides the fixture folder.
 """
 import http.server
 import os
@@ -11,7 +13,8 @@ import sys
 import threading
 import time
 
-FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "naabu")
+FIXTURES = os.environ.get("FAKE_NAABU_FIXTURES") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "fixtures", "naabu")
 RANGES_RE = re.compile(r"^\d+(-\d+)?(,\d+(-\d+)?)*$")
 
 
@@ -77,8 +80,10 @@ def main():
         requested = expand(content.rstrip("\n"))
     elif tp == "1000" and p is None:
         phase = "p0t"
-    elif p == "1-65535":
+    elif p is not None and RANGES_RE.match(p):
         phase = "p1"
+        if p != "1-65535":
+            requested = expand(p)
     else:
         return 8
 
@@ -104,7 +109,13 @@ def main():
     out = []
     if os.path.exists(base + ".txt"):
         with open(base + ".txt", encoding="utf-8", newline="") as f:
-            sys.stdout.write(f.read())
+            text = f.read()
+        if phase == "p1" and requested:
+            keep = set(requested)
+            lines = text.splitlines(True)
+            text = "".join(l for l in lines
+                           if not re.match(r"^[^:]+:\d+\s*$", l) or int(l.split(":")[1]) in keep)
+        sys.stdout.write(text)
     elif os.path.exists(base + ".gen"):
         with open(base + ".gen") as f:
             out = expand(f.read().strip())
